@@ -1,14 +1,8 @@
-"""TFA, the baseline (transformation field analysis; notes/fft_tfa_lecture.md appendix C,
-equations TFA-*).
+"""TFA, the baseline (transformation field analysis; lecture, appendix C, equations TFA-*).
 
-Each cluster has one uniform eigenstrain μ and one material update at its average strain ε. Offline, a finite-element
-model of the whole composite gives two influence functions on the clusters:
-  E  the cluster-average strain per unit macro strain (TFA-1), clusters × 6 rows by 6 columns;
-  P  the cluster-average strain per unit eigenstrain in each cluster (TFA-2), a dense (6 × clusters)² matrix.
-Online, each load step solves r = ε − E ε̄ − P μ(ε) = 0 (TFA-3) by Newton, each correction by GMRES on the matrix-free
-Jacobian J v = v − P (H_μ v) of TFA-5. E and P are exact for the composite in elasticity, but P is dense: its memory and
-its products grow with the square of the clusters. Both come from one factorization of the FE stiffness K and are
-cached in code/cache/, since P can take minutes.
+Offline, a periodic FE model of the composite gives the influence functions E (cluster strain per unit macro strain,
+TFA-1) and P (cluster strain per unit cluster eigenstrain, TFA-2, dense), from one factorization of K, cached in
+code/cache/. Online, each step solves r = ε − E ε̄ − P μ(ε) = 0 (TFA-3) by Newton–GMRES.
 """
 
 import sys
@@ -31,7 +25,7 @@ corner_natural_coordinates = np.array([[-1, -1, -1], [1, -1, -1], [-1, 1, -1], [
                                        [-1, -1,  1], [1, -1,  1], [-1, 1,  1], [1, 1,  1]])
 
 def get_shape_function_derivatives(xi, eta, zeta):
-    """The trilinear shape functions' derivatives with respect to the natural coordinates, one entry per corner."""
+    """The trilinear shape functions' derivatives in natural coordinates, one per corner."""
     corner_xi, corner_eta, corner_zeta = corner_natural_coordinates.T
     xi_bracket   = 1 + corner_xi   * xi
     eta_bracket  = 1 + corner_eta  * eta
@@ -42,8 +36,7 @@ def get_shape_function_derivatives(xi, eta, zeta):
     return derivative_wrt_xi, derivative_wrt_eta, derivative_wrt_zeta
 
 def get_B(mesh):
-    """The strain-displacement matrix ε = B u (engineering shear) at each of the 2 × 2 × 2 Gauss points, the same for
-    every element of the regular mesh: shape (8 Gauss points, 6, 24)."""
+    """ε = B u at the 2 × 2 × 2 Gauss points, the same for every element: (8, 6, 24)."""
     gauss_point_coordinates = corner_natural_coordinates / np.sqrt(3)
     B = np.zeros((8, 6, 24))
 
@@ -69,7 +62,7 @@ def get_B(mesh):
     return B
 
 def get_K_element(B, gauss_point_volume, L):
-    """∫ Bᵀ L B dV by 2 × 2 × 2 Gauss quadrature."""
+    """∫ Bᵀ L B dV by Gauss quadrature."""
     K_element = np.zeros((24, 24))
     for gauss_index in range(8):
         K_element += gauss_point_volume * B[gauss_index].T @ L @ B[gauss_index]
@@ -78,15 +71,14 @@ def get_K_element(B, gauss_point_volume, L):
 ## ------- Assembly ------- ##
 
 def get_element_dofs(mesh):
-    """The 24 degrees of freedom of each element, its 8 nodes in corner_natural_coordinates order, nodes numbered as the
-    elements are, periodically: the node at an element's far corner is the next element's first."""
+    """Each element's 24 degrees of freedom, nodes numbered as the elements, periodically."""
     z, y, x = [axis.reshape(-1, 1) for axis in np.indices(mesh.element_shape).reshape(3, -1)]
     offset_x, offset_y, offset_z = (corner_natural_coordinates.T + 1) // 2
     element_nodes = np.ravel_multi_index((z + offset_z, y + offset_y, x + offset_x), mesh.element_shape, mode="wrap")
     return (3 * element_nodes[:, :, None] + np.arange(3)).reshape(-1, 24)
 
 class FEModel:
-    """The periodic FE model of the composite on a mesh: its element matrices and the global operators of TFA-2."""
+    """The periodic FE model of the composite and the operators of TFA-2."""
     def __init__(self, mesh):
         self.mesh = mesh
         self.dof_count = 3 * mesh.element_count
@@ -97,26 +89,26 @@ class FEModel:
         self.element_dofs = get_element_dofs(mesh)
 
     def get_K(self):
-        """The global stiffness matrix K, assembled from every element's."""
+        """The global stiffness K."""
         K_elements = np.array([get_K_element(self.B, self.gauss_point_volume, L) for L in self.L_per_element])
         return assemble_blocks(K_elements, self.element_dofs, self.element_dofs, (self.dof_count, self.dof_count))
 
     def get_F_elements(self):
-        """Each element's nodal load per unit eigenstrain, ∫ Bᵀ L dV (24 × 6)."""
+        """Each element's nodal load per unit eigenstrain, ∫ Bᵀ L dV."""
         return self.integrated_B.T @ self.L_per_element
 
     def get_F_macro_strain(self):
-        """Nodal loads per unit macro strain. Moving the applied strain to the right-hand side gives −∫ Bᵀ L ε̄ dV."""
+        """Nodal loads per unit macro strain, −∫ Bᵀ L ε̄ dV."""
         macro_strain_columns = np.tile(np.arange(6), (self.mesh.element_count, 1))
         return -assemble_blocks(self.get_F_elements(), self.element_dofs, macro_strain_columns, (self.dof_count, 6))
 
     def get_F_eigenstrain(self, clusters):
-        """F_μ in TFA-2: nodal loads per unit cluster eigenstrain, one block of six columns per cluster."""
+        """F_μ (TFA-2): nodal loads per unit cluster eigenstrain."""
         return assemble_blocks(self.get_F_elements(), self.element_dofs, get_block_indices(clusters.element_cluster),
                                (self.dof_count, 6 * clusters.cluster_count))
 
     def get_cluster_averaging_operator(self, clusters):
-        """A_ε in TFA-2: maps nodal displacements to cluster-average strain."""
+        """A_ε (TFA-2): displacements to cluster-average strains."""
         partition_volume = self.mesh.elements_per_partition * self.mesh.element_volume
         cluster_volume = clusters.share * partition_volume
         element_blocks = self.integrated_B / cluster_volume[clusters.element_cluster, None, None]
@@ -126,9 +118,7 @@ class FEModel:
 ## ------- Influence Functions E and P ------- ##
 
 def get_influence_function_solver(model, clusters):
-    """Factorizes K once and returns solve(F), the cluster-average strain response A_ε K⁻¹ F to every load column of F,
-    so that several sets of load columns share one factorization. Pinning one node's three displacements removes the
-    rigid translation of the periodic cell."""
+    """Factorizes K once (one node pinned against rigid translation) and returns solve(F) = A_ε K⁻¹ F."""
     dof_count = model.dof_count
     free_dofs = np.arange(3, dof_count)
     K_free = model.get_K()[free_dofs][:, free_dofs].tocsc()
@@ -157,11 +147,10 @@ def get_influence_function_solver(model, clusters):
     return solve
 
 def compute_E_and_P(clusters):
-    """E and P from one factorization of K, the seconds they took and the memory they needed."""
+    """E (TFA-1) and P (TFA-2), with the seconds and memory they took."""
     start_time, start_memory = time.perf_counter(), get_memory_MB("VmRSS")
     model = FEModel(clusters.mesh)
     solve = get_influence_function_solver(model, clusters)
-    # TFA-1: E is the applied macro strain plus the fluctuation it causes; P is A_ε K⁻¹ F_μ (TFA-2).
     E = np.tile(np.eye(6), (clusters.cluster_count, 1)) + solve(model.get_F_macro_strain())
     P = solve(model.get_F_eigenstrain(clusters))
     return {"E": E, "P": P, "build_seconds": time.perf_counter() - start_time,
@@ -169,12 +158,11 @@ def compute_E_and_P(clusters):
 
 ## ------- Cache of E and P ------- ##
 
-# Increase whenever a code change alters E or P, so caches made by the old code are recomputed.
+# Bump when a change alters E or P.
 cache_version = 4
 
 def get_E_and_P(clusters):
-    """E and P on the clusters, from the cache when they were computed before. Also the (seconds, peak MB) of the work the
-    cache saved, (0, 0) if they were computed now: building them took those seconds then, loading them took some now."""
+    """E and P, cached; also the (seconds, peak MB) the cache saved."""
     mesh = clusters.mesh
     elements_along_z, _, elements_per_side = mesh.element_shape
     parameters = {"cache_version": cache_version,
@@ -184,76 +172,62 @@ def get_E_and_P(clusters):
                   "partitions_per_side": mesh.partition_shape[2],
                   "L_matrix": get_matrix_L(),
                   "L_inclusion": get_inclusion_L(),
-                  # The clusters themselves, so any change of clustering (k-means settings included) finds its own
-                  # cache.
                   "element_cluster": clusters.element_cluster}
-    description = (f"E and P on {clusters.cluster_count} clusters, {elements_per_side} elements per side, "
-                   f"{mesh.partition_shape[2]} partitions per side, {config.geometry}, {config.materials}")
     is_cached = get_cache_path("E_and_P", parameters).exists()
     start_time = time.perf_counter()
-    arrays = get_cached("E_and_P", parameters, description, lambda: compute_E_and_P(clusters))
+    arrays = get_cached("E_and_P", parameters, lambda: compute_E_and_P(clusters))
     load_seconds = time.perf_counter() - start_time
     saved = ((float(arrays["build_seconds"]) - load_seconds, float(arrays["build_peak_MB"])) if is_cached
              else (0.0, 0.0))
-    # Column-major, so the columns of a run of consecutive clusters are contiguous and P products can read just the
-    # yielding clusters' columns without copying them (apply_P_to_clusters).
+    # Column-major, so the yielding clusters' columns are read without a copy (apply_P_to_clusters).
     return arrays["E"], np.asfortranarray(arrays["P"]), saved
 
 ## ------- Solver ------- ##
 
 def get_cluster_runs(clusters):
-    """(first, stop) of every run of consecutive clusters in the mask, in cluster order."""
+    """(first, stop) of every run of consecutive clusters in the mask."""
     edges = np.diff(np.concatenate(([0], clusters.astype(int), [0])))
     return zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1))
 
 def apply_P_to_clusters(P, cluster_field, clusters):
-    """P times a cluster field that is zero outside the given clusters, from only those clusters' columns of P. P is
-    column-major, so each run of consecutive clusters is one contiguous block of columns, used without a copy.
-    Fancy-indexing P[:, columns] instead would copy them, which costs more than the full product."""
+    """P times a field that is zero outside the given clusters, one contiguous column block per run (fancy-indexing
+    P[:, columns] would copy, which costs more than the full product)."""
     product = np.zeros(P.shape[0])
     for first, stop in get_cluster_runs(clusters):
         product += P[:, 6 * first:6 * stop] @ cluster_field[first:stop].reshape(-1)
     return product.reshape(-1, 6)
 
 class TFASolver(Solver):
-    """TFA on the given clusters, which E and P were built on. Each step starts from the exact elastic predictor
-    E ε̄ + P μₙ, and every evaluation solves the clusters that stay elastic exactly (evaluate).
-
-    With stress-free components, the macro strain E acts on is ε̄ plus the mean strain the cell takes there (SF-5)."""
+    """TFA: each step starts from the exact elastic predictor E ε̄ + P μₙ, and elastic clusters are solved exactly at
+    every evaluation. With stress-free components E acts on ε̄ plus the freed mean strain (SF-5)."""
     def __init__(self, clusters):
         super().__init__(clusters, clusters.cluster_count)
         self.E, self.P, self.offline_from_cache = get_E_and_P(clusters)
-        # P's 6 × 6 block from each cluster to itself, P_aa, for the preconditioner (get_newton_correction).
         self.own_P = np.array([self.P[6 * a:6 * a + 6, 6 * a:6 * a + 6] for a in range(clusters.cluster_count)])
-        # SF-5's free compliance: that of the cell's elastic stiffness, the average of L E over the clusters.
+        # SF-5: the compliance of the cell's elastic stiffness ⟨L E⟩.
         elastic_stiffness = clusters.average(clusters.materials.L @ self.E.reshape(-1, 6, 6))
         self.free_compliance = get_free_compliance(elastic_stiffness, self.stress_free)
-        # Set at the start of each step (start_step): b = E ε̄, the strain the macro strain alone causes (TFA-3), and
-        # P μₙ, the strain the accepted eigenstrains cause.
-        self.b = None
-        self.induced_strain_history = None
+        self.b = None                           # E ε̄, set by start_step
+        self.induced_strain_history = None      # P μₙ, set by start_step
 
     def divergence_limit(self):
-        """TFA's own limit: it starts each step from the exact elastic predictor, so any growth means divergence."""
+        """It starts from the exact elastic predictor, so any growth is divergence."""
         return config.tfa_divergence_limit
 
     def start_step(self, macro_strain, plastic_history):
-        """The exact elastic predictor: the strain if no cluster yields further in this step."""
+        """The exact elastic predictor."""
         self.b = (self.E @ macro_strain).reshape(-1, 6)
         self.induced_strain_history = (self.P @ plastic_history.plastic_strain.reshape(-1)).reshape(-1, 6)
         return (self.b + self.induced_strain_history
                 + self.get_freed_strain(self.induced_strain_history, plastic_history.plastic_strain))
 
     def get_freed_strain(self, induced_strain, eigenstrain):
-        """SF-5: the strain every cluster takes from the mean strain the cell takes in its stress-free components,
-        E f with f = −S_F ⟨L (b + Pμ − μ)⟩: the average is the mean stress the cell would carry at the imposed mean
-        strain, and S_F the free compliance of the cell's elastic stiffness. Linear in the eigenstrains, as Pμ is."""
+        """SF-5: E f, f = −S_F ⟨L (b + Pμ − μ)⟩, the mean strain the cell takes in its stress-free components."""
         held_stress = apply_blocks(self.clusters.materials.L, self.b + induced_strain - eigenstrain)
         return (self.E @ (-self.free_compliance @ self.clusters.average(held_stress))).reshape(-1, 6)
 
     def get_induced_strain(self, plastic_state, plastic_history):
-        """Pμ = Pμₙ + PΔμ, where Δμ is zero outside the clusters yielding in this step, so only their columns of P are
-        needed. The mask is taken from Δμ itself, so every skipped column multiplies an exact zero."""
+        """Pμ = Pμₙ + PΔμ, from the columns of the clusters whose μ changed."""
         eigenstrain_increment = plastic_state.plastic_strain - plastic_history.plastic_strain
         changed_clusters = np.any(eigenstrain_increment != 0, axis=1)
         if not np.any(changed_clusters):
@@ -261,14 +235,8 @@ class TFASolver(Solver):
         return self.induced_strain_history + apply_P_to_clusters(self.P, eigenstrain_increment, changed_clusters)
 
     def evaluate(self, strain, macro_strain, plastic_history):
-        """Updates the material at the given strain, solves the clusters that stay elastic exactly, and returns the
-        residual r = ε - b - Pμ(ε) of TFA-3, less SF-5's freed strain, which is then zero in every elastic cluster.
-
-        An elastic cluster's eigenstrain stays at its accepted value, so setting its strain to b + Pμ (and the freed
-        strain, which depends on the strains only through μ) zeroes its residual without changing μ. Yielding clusters
-        keep their strain, so their μ does not change either. The second material update catches elastic clusters that
-        the reset pushed past yield: only then does μ, and so Pμ, change.
-        """
+        """TFA-3 less SF-5's freed strain. Elastic clusters are reset to b + Pμ (+ freed strain), which zeroes their
+        residual without changing μ; a second material update catches any the reset pushed past yield."""
         materials = self.clusters.materials
         plastic_state, stress = radial_return(strain, materials, plastic_history)
         induced_strain = self.get_induced_strain(plastic_state, plastic_history)
@@ -287,10 +255,7 @@ class TFASolver(Solver):
         return Evaluation(strain, plastic_state, stress, strain - self.b - induced_strain - freed_strain)
 
     def get_newton_correction(self, current, plastic_history):
-        """Solves J δε = -r (TFA-4) by GMRES, with the matrix-free product J v = v - P (H_μ v) of TFA-5, less the
-        freed strain's change (SF-5). H_μ is zero outside the yielding clusters, so each product reads only their
-        columns of P. GMRES runs with J's diagonal blocks I − P_aa H_a inverted (block-Jacobi) on the right, as
-        FFT-TFA's (FT-7) and SCA's do."""
+        """TFA-4, TFA-5: J v = v − P (H_μ v) less the freed strain's change, by GMRES with block-Jacobi."""
         materials, average = self.clusters.materials, self.clusters.average
         sensitivity = get_eigenstrain_sensitivity(current.strain, materials, plastic_history)
         yielding_clusters = np.any(sensitivity != 0, axis=(1, 2))
@@ -302,8 +267,7 @@ class TFASolver(Solver):
             freed_change = (self.E @ (-self.free_compliance @ average(held_stress_change))).reshape(-1, 6)
             return vector - induced_change - freed_change
 
-        # J_aa = I − P_aa H_a, less the freed strain's change from a's own eigenstrain: E_a (−S_F) times a's share of
-        # the cell times L_a (P_aa − I) H_a.
+        # J_aa = I − P_aa H_a, less the freed strain's change from a's own eigenstrain.
         cell_share = (self.clusters.share / self.clusters.partition_count)[:, None, None]
         own_blocks = (np.eye(6) - self.own_P @ sensitivity
                       + cell_share * self.E.reshape(-1, 6, 6) @ self.free_compliance @ materials.L

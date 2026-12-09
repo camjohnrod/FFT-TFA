@@ -1,18 +1,13 @@
-"""The entry point: python code/run.py [command], with every setting in code/config.py.
+"""The entry point, every setting in code/config.py:
 
-Commands (defined first below):
-  (none)            solve every entry config.py lists along the load path, save the run in a new folder of
-                    code/output/, and draw its tables and figures from what was saved
-  preview           what each entry would store, and a drawing of the cross-section; solves nothing
-  replot [folder]   redraw a saved run (default: the latest) with config.py's figure settings
-  cache             list what code/cache/ holds
+  python code/run.py                  solve every entry, save the run in code/output/ and draw it
+  python code/run.py preview          what each entry would store, and the cross-section; solves nothing
+  python code/run.py replot [folder]  redraw a saved run (default: latest)
 
-A run, in order: the load path (get_load_path), the reference (get_reference, cached), every entry built from its
-settings (get_entries, get_solver) and solved along the load path in a process of its own (solve_all), then saved and
-drawn by report.py, whose docstring lists what a run's folder holds.
+A run: the load path, the reference (cached), then each entry built (get_solver) and solved in its own process
+(solve_all); report.py saves and draws it.
 """
 
-import datetime
 import json
 import multiprocessing
 import resource
@@ -26,7 +21,7 @@ import numpy as np
 import tqdm
 
 import report
-from cell import (Clusters, cluster_by_k_means, cluster_by_phase, get_cache_entries, get_cache_path, get_cached,
+from cell import (Clusters, cluster_by_k_means, cluster_by_phase, get_cache_path, get_cached,
                   get_clusters, get_geometry, get_geometry_parameters, get_inclusion_L, get_matrix_L,
                   get_memory_MB, get_mesh, get_random_radius, is_shape_constant_along_z, random_shape_dimensions)
 from fft_tfa_model import FFTTFASolver, get_polynomial_basis, resolve_degree
@@ -39,8 +34,7 @@ from tfa_model import TFASolver
 ## ------- Commands ------- ##
 
 def run():
-    """Solves the reference and every entry config.py lists, saves the run in a new folder of code/output/ and draws
-    it."""
+    """Solve, save and draw."""
     load_path = get_load_path()
     results, reference = {}, None
     if config.reference is not None:
@@ -54,7 +48,7 @@ def run():
     print(f"Saved to {folder}")
 
 def replot(name):
-    """Redraws a saved run (a folder name in code/output/, or "latest") with config.py's figure settings."""
+    """Redraw a saved run with config.py's figure settings."""
     folder = config.output_folder / name
     if not (folder / "results.npz").exists():
         sys.exit(f"No saved run at {folder}")
@@ -62,8 +56,8 @@ def replot(name):
     print(f"Redrawn in {folder.resolve()}")
 
 def preview():
-    """Prints what config.py asks for and what each entry would store, and draws the cross-section, solving nothing but
-    the elastic k-means features."""
+    """What config.py asks for and each entry would store, and the cross-section (k-means clusters drawn as their
+    phase parts)."""
     load_path = get_load_path()
     if get_geometry()["shape"] in random_shape_dimensions:
         diameter = 2 * get_random_radius() * config.clustered_mesh / config.cell_side
@@ -79,8 +73,10 @@ def preview():
     print(f"Element kernel of the LS methods: {config.element_kernel}")
     entries, arrays = [], {}
     for entry in get_entries():
-        clusters = get_entry_clusters(entry)
-        print(f"{entry.label}: {clusters.cluster_count} clusters, {describe_storage(entry, clusters)}")
+        clusters, cluster_partition = get_preview_clusters(entry)
+        is_k_means = len(cluster_partition) > clusters.cluster_count
+        print(f"{entry.label}: {'at most ' if is_k_means else ''}{len(cluster_partition)} clusters, "
+              f"{describe_storage(entry, clusters.mesh, cluster_partition)}")
         arrays |= report.get_cluster_maps(entry.label, clusters)
         entries.append({"label": entry.label, "method": entry.method, "settings": entry.settings,
                         "cluster_count": clusters.cluster_count})
@@ -93,15 +89,26 @@ def preview():
     report.draw_cross_section(entries, arrays, path)
     print(f"Cross-section drawn in {path}")
 
-def describe_storage(entry, clusters):
-    """What an entry stores, in MB: FFT-TFA's moment kernels (one 6p × 6p block per frequency, p the polynomials of its
-    degree) and one 6 × 6 block per pair of clusters in the same partition (FT-2), SCA's dense D (and with a
-    self-consistent C0, D's parts) and TFA's dense P, Spectral LS's kernel and LS-10's operator."""
-    mesh = clusters.mesh
+def get_preview_clusters(entry):
+    """An entry's phase parts, and the partition of each cluster k-means could make (at most its count per part),
+    without running k-means, which is slow on a fine mesh."""
+    if entry.method == "Spectral LS":
+        clusters = get_element_clusters(entry.settings["elements"])
+        return clusters, clusters.cluster_partition
+    partitions = 1 if entry.method == "SCA" else entry.settings["partitions"]
+    mesh = get_mesh(config.get_clustered_elements(entry.settings), partitions)
+    clusters = get_clusters(mesh, cluster_by_phase(mesh))
+    per_part = np.array([entry.settings["matrix_clusters"], entry.settings["inclusion_clusters"]])
+    counts = np.minimum(per_part[clusters.materials.phase], clusters.element_counts)
+    return clusters, np.repeat(clusters.cluster_partition, counts)
+
+def describe_storage(entry, mesh, cluster_partition):
+    """What an entry stores online: FFT-TFA's moment kernels and corrections, SCA's D (and parts), TFA's P, Spectral
+    LS's kernel and LS-10's operator."""
     partition_shape = mesh.partition_shape
     frequencies = partition_shape[0] * partition_shape[1] * (partition_shape[2] // 2 + 1)     # rfftn's half
     kernel_MB = 36 * 16 * frequencies / 1024**2                     # one complex 6 × 6 block per frequency
-    dense_MB = (6 * clusters.cluster_count)**2 * 8 / 1024**2        # one dense (6 × clusters)² matrix
+    dense_MB = (6 * len(cluster_partition))**2 * 8 / 1024**2        # one dense (6 × clusters)² matrix
     if entry.method == "Spectral LS":
         return f"kernels {2 * kernel_MB:.0f} MB"
     if entry.method == "TFA":
@@ -109,34 +116,13 @@ def describe_storage(entry, clusters):
     if entry.method == "SCA":
         count = get_stored_matrix_count(entry.settings["C0"])
         return f"D {dense_MB:.0f} MB" + (f", with its parts {count * dense_MB:.0f} MB" if count > 1 else "")
-    block = mesh.partition_size
-    polynomials = get_polynomial_basis(block, resolve_degree(entry.settings["degree"], mesh)).shape[-1]
-    counts = np.bincount(clusters.cluster_partition, minlength=clusters.partition_count)
-    # Offline, the largest arrays: the kernels in real space before their transform; one column of Γ on the elements
-    # (get_element_Gamma_columns: with B(n) and (Bᵀ C0 B)⁻¹ at every frequency, about 34 numbers per element); and
-    # one batch of get_correction_blocks' pair counts, about 6 numbers per element of the windows twice a partition
-    # across, one window per slot of each partition in the batch.
-    kernels_built_MB = polynomials**2 * 36 * 8 * clusters.partition_count / 1024**2
-    Gamma_column_MB = 34 * 8 * mesh.element_count / 1024**2
-    window_elements = counts.max() * np.prod(2 * block)
-    batch_elements = min(max(1, config.fft_tfa_pair_count_elements // window_elements),
-                         clusters.partition_count) * window_elements
-    pair_counts_MB = 6 * 8 * batch_elements / 1024**2
+    polynomials = get_polynomial_basis(mesh.partition_size, resolve_degree(entry.settings["degree"], mesh)).shape[-1]
+    counts = np.bincount(cluster_partition, minlength=mesh.partition_count)
     return (f"kernels {polynomials**2 * kernel_MB:.0f} MB ({polynomials} polynomials), corrections "
-            f"{np.sum(counts**2) * 36 * 8 / 1024**2:.0f} MB; offline needs more than "
-            f"{max(kernels_built_MB, Gamma_column_MB, pair_counts_MB):.0f} MB")
-
-def list_cache():
-    """Lists the files in code/cache/: E and P, references."""
-    rows = [("File", "MB", "Saved", "What")]
-    for path, description in get_cache_entries():
-        rows.append((path.name, f"{path.stat().st_size / 1024**2:.1f}",
-                     datetime.datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M"), description))
-    print("\n".join(report.format_table(rows)))
-    print(f"In {config.cache_folder}; delete what you no longer need, it is solved again when asked for.")
+            f"{np.sum(counts**2) * 36 * 8 / 1024**2:.0f} MB")
 
 def main():
-    """Runs the command given on the command line (none: run)."""
+    """The command line's command (none: run)."""
     command = sys.argv[1] if len(sys.argv) > 1 else "run"
     if command == "run":
         run()
@@ -144,16 +130,14 @@ def main():
         preview()
     elif command == "replot":
         replot(sys.argv[2] if len(sys.argv) > 2 else "latest")
-    elif command == "cache":
-        list_cache()
     else:
-        sys.exit(f"Unknown command {command!r}: use none, preview, replot [folder] or cache.")
+        sys.exit(f"Unknown command {command!r}: use none, preview or replot [folder].")
 
 ## ------- Entries ------- ##
 
 class Entry(NamedTuple):
-    """One line of the comparison: a method, what it is called, and its settings (config.fft_tfa and the others), in a
-    scheme of its method: its name, its place among the method's schemes, and what tells the entry apart within it."""
+    """One line of the comparison: a method, its label and settings, and its scheme (name, place, and what tells the
+    entry apart within it)."""
     method: str
     label: str
     settings: dict
@@ -162,8 +146,7 @@ class Entry(NamedTuple):
     point: str
 
 def format_setting(method, name, value):
-    """How a setting shows in an entry's label: partitions or elements per side as 8² or 8³ (a clustered method's
-    elements as mesh 8², apart from its partitions), m=, i=, degree, C0."""
+    """A setting as a label shows it: 8², mesh 8², m=, i=, degree, C0."""
     if name in ("partitions", "elements"):
         per_side = f"{value}{'²' if is_shape_constant_along_z() else '³'}"
         return f"mesh {per_side}" if name == "elements" and method != "Spectral LS" else per_side
@@ -171,17 +154,16 @@ def format_setting(method, name, value):
             "C0": f"C0 {value}"}[name]
 
 def describe_settings(method, settings):
-    """A method's settings as a label shows them, for example "8² m=4 i=1"."""
+    """Settings as a label, for example "8² m=4 i=1"."""
     return " ".join(format_setting(method, name, value) for name, value in settings.items())
 
 def get_shared_settings(scheme):
-    """The settings every entry of a scheme has in common."""
+    """The settings a scheme's entries share."""
     return {name: value for name, value in scheme[0].items()
             if all(name in entry and entry[name] == value for entry in scheme)}
 
 def get_scheme_names(method, shared_per_scheme):
-    """Each scheme's name: the method, then those of the scheme's shared settings that tell it from the method's other
-    schemes, numbered if two names still come out alike. A method with one scheme is named by the method alone."""
+    """Each scheme's name: the method and the shared settings that tell it from the others."""
     names = []
     for shared in shared_per_scheme:
         distinct = {name: value for name, value in shared.items()
@@ -192,8 +174,7 @@ def get_scheme_names(method, shared_per_scheme):
     return names
 
 def get_entries():
-    """Every entry config.py lists, scheme by scheme, in the order of the table. Its label is its scheme's name followed
-    by its point: the settings that tell it from the scheme's other entries."""
+    """Every entry config.py lists, scheme by scheme, labelled by its scheme and what tells it apart."""
     entries = []
     for method, listed in (("FFT-TFA", config.fft_tfa), ("SCA", config.sca), ("Spectral LS", config.spectral_ls),
                            ("TFA", config.tfa)):
@@ -214,9 +195,7 @@ def get_entries():
     return entries
 
 def get_element_cluster(mesh, settings):
-    """Every element's cluster for an entry with clusters (FFT-TFA, SCA, TFA): k-means on each element's elastic strain
-    concentration (36 numbers, from elastic Spectral LS on the same elements), or with one cluster per part, the parts
-    themselves."""
+    """Every element's cluster: the phase parts, or k-means on the elastic strain concentration."""
     if settings["matrix_clusters"] == settings["inclusion_clusters"] == 1:
         return cluster_by_phase(mesh)
     features = get_elastic_strain_concentration(get_element_clusters(mesh.element_shape[2]),
@@ -225,14 +204,13 @@ def get_element_cluster(mesh, settings):
                               settings["inclusion_clusters"])
 
 def get_partition_clusters(settings):
-    """The clusters of an FFT-TFA or TFA entry's settings, on its mesh (config.get_clustered_elements), inside its
-    partitions."""
+    """An entry's clusters inside its partitions, on its mesh."""
     mesh = get_mesh(config.get_clustered_elements(settings), settings["partitions"])
     return get_clusters(mesh, get_element_cluster(mesh, settings))
 
 def get_entry_clusters(entry):
-    """An entry's clusters: one per element for Spectral LS, partition clusters for FFT-TFA and TFA, and for SCA
-    clusters over the whole cell, which is one partition."""
+    """One per element for Spectral LS, inside partitions for FFT-TFA and TFA, over the cell (one partition) for
+    SCA."""
     if entry.method == "Spectral LS":
         return get_element_clusters(entry.settings["elements"])
     if entry.method == "SCA":
@@ -240,7 +218,7 @@ def get_entry_clusters(entry):
     return get_partition_clusters(entry.settings)
 
 def get_solver(entry):
-    """An entry's solver, built from its clusters and its own settings."""
+    """An entry's solver, from its clusters and settings."""
     clusters = get_entry_clusters(entry)
     if entry.method == "FFT-TFA":
         return FFTTFASolver(clusters, entry.settings["degree"])
@@ -254,13 +232,11 @@ def get_solver(entry):
 
 class LoadPath(NamedTuple):
     """The load steps along config.load_path."""
-    applied_macro_strain: np.ndarray   # the imposed macroscopic strain at every load step, one row per step; zero in
-                                       # the stress-free components (config.unloaded_directions), which the cell sets
-    turning_steps: np.ndarray          # the load step of each turning point
+    applied_macro_strain: np.ndarray   # one row per step; zero in the stress-free components, which the cell sets
+    turning_steps: np.ndarray
 
 def get_load_path():
-    """Straight lines through config.load_path's turning points, config.steps_to_first_turning_point steps to the first
-    and the same step length on the others."""
+    """Straight lines through the turning points, all at the first line's step length."""
     turning_points = np.array(config.all_load_paths[config.load_path], dtype=float)
     step_length = np.linalg.norm(turning_points[0]) / config.steps_to_first_turning_point
     lines, start = [], np.zeros(6)
@@ -271,10 +247,8 @@ def get_load_path():
     return LoadPath(np.vstack(lines), np.cumsum([len(line) for line in lines]) - 1)
 
 class LoadPathResult(NamedTuple):
-    """One solver's results at every load step: the stress's and the strain's volume average over the cell (the strain
-    is the imposed one, but for the stress-free components) and each step's iterations and time; at field_steps only,
-    the stress and accumulated plastic strain per cluster (cell.Clusters), a fine lattice's fields at every step not
-    fitting in memory. Steps past completed_step_count were not solved and hold zeros."""
+    """A solver's results: cell averages and costs at every step, cluster fields at field_steps only. Steps past
+    completed_step_count hold zeros."""
     clusters: Clusters
     macro_stress: np.ndarray
     macro_strain: np.ndarray
@@ -288,8 +262,7 @@ class LoadPathResult(NamedTuple):
     failure_reason: str
 
 def run_load_path(label, solver, applied_macro_strain, field_steps):
-    """Solves every load step in turn, each from the plastic history the previous one accepted. A step the solver cannot
-    solve ends its load path there."""
+    """Every load step in turn; a step the solver cannot solve ends the path."""
     clusters = solver.clusters
     plastic_history = get_unloaded_plastic_state(clusters.cluster_count)
     step_count = len(applied_macro_strain)
@@ -328,14 +301,13 @@ def run_load_path(label, solver, applied_macro_strain, field_steps):
 ## ------- One Entry at a Time, Each in its Own Process ------- ##
 
 def reset_peak_memory():
-    """Restarts the kernel's count of this process's peak memory (VmHWM), so the next peak is measured from now."""
+    """Restart the count of this process's peak memory (VmHWM)."""
     with open("/proc/self/clear_refs", "w") as clear_refs:
         clear_refs.write("5")
 
 def solve_entry(entry, load_path, field_steps):
-    """An entry's LoadPathResult, and its costs: offline, building its solver (work loaded from the cache counted as
-    when it was done); online, solving the load path; and the peak memory of each, above the process's start, which
-    leaves out Python and its modules (about 100 MB)."""
+    """An entry's LoadPathResult and costs: offline (building its solver, cached work counted as done), online, and
+    each one's peak memory above the process's start."""
     start_memory, start_time = get_memory_MB("VmRSS"), time.perf_counter()
     reset_peak_memory()
     solver = get_solver(entry)
@@ -348,8 +320,8 @@ def solve_entry(entry, load_path, field_steps):
     return result, costs
 
 def run_in_own_process(function, *arguments):
-    """The value of function(*arguments), computed in a process of its own, so that its peak memory is its own and
-    running out of memory (config.memory_limit_GB) stops only it. Returns (value, ""), or (None, why it failed)."""
+    """function(*arguments) in its own process, so its peak memory is its own and memory_limit_GB stops only it.
+    Returns (value, "") or (None, why)."""
     context = multiprocessing.get_context("fork")
     receiver, sender = context.Pipe(duplex=False)
 
@@ -377,8 +349,8 @@ def run_in_own_process(function, *arguments):
     return value, failure_reason
 
 def solve_all(load_path, field_steps=None):
-    """Every entry's LoadPathResult by label (None where it could not be built), and each entry's line of run.json: what
-    it is, how far it got and what it cost. Fields are kept at the given load steps, by default the turning points."""
+    """Every entry's LoadPathResult by label (None if it failed) and its line of run.json; fields at the turning
+    points."""
     field_steps = load_path.turning_steps if field_steps is None else field_steps
     results, entries, outcomes = {}, [], {}
     for entry in get_entries():
@@ -407,21 +379,17 @@ def solve_all(load_path, field_steps=None):
 
 ## ------- Reference ------- ##
 
-# The reference (config.reference): Spectral LS on its own finer mesh, solved along the same load path once and
-# cached (cell.get_cached) under every input that changes its answer, like E and P.
-
-# Increase whenever a code change alters the reference, so caches made by the old code are recomputed.
+# Bump when a change alters the reference.
 reference_cache_version = 5
 
 def get_lattice_label(lattice_shape):
-    """A lattice of shape [z, y, x] as "N×N" when its cells are columns through the thickness, "N×N×N_z" otherwise."""
+    """"N×N", or "N×N×N_z" in 3D."""
     counts = [lattice_shape[2], lattice_shape[1]] + ([lattice_shape[0]] if lattice_shape[0] > 1 else [])
     return "×".join(map(str, counts))
 
 def get_reference_parameters(load_path):
-    """Every input that changes the reference's answer, its cache key. The keys' names are hashed into the cache file's
-    name, so renaming one makes every cached reference unreachable; some differ from the config.py names for that
-    reason ("discretization" holds element_kernel). A strain-controlled load path leaves "stress_free" out."""
+    """The reference's cache key: every input that changes its answer. Renaming a key orphans every cached
+    reference ("discretization" holds element_kernel)."""
     elements = config.reference["elements"]
     stress_free = get_stress_free_components()
     return {**({"stress_free": stress_free} if stress_free.any() else {}),
@@ -440,8 +408,7 @@ def get_reference_parameters(load_path):
             "reference_C0": config.reference["C0"]}
 
 def get_reference(load_path):
-    """The reference's LoadPathResult, with fields at the turning points (its iterations and times are not kept), from
-    the cache when it matches, otherwise solved now and cached; and its line of run.json."""
+    """Spectral LS on config.reference's mesh, cached: its LoadPathResult and its line of run.json."""
     clusters = get_element_clusters(config.reference["elements"])
     voxels = get_lattice_label(clusters.mesh.element_shape)
     step_count = len(load_path.applied_macro_strain)
@@ -454,17 +421,16 @@ def get_reference(load_path):
         if result.completed_step_count < step_count:
             raise RuntimeError(f"The reference stopped at load step {result.completed_step_count + 1}: "
                                f"{result.failure_reason}")
-        # Under the names the cache files use: "material_ids" for the phases, "macroscopic_stress" for macro_stress.
+        # The cache files' own names: "material_ids", "macroscopic_stress".
         return {"material_ids": clusters.materials.phase,
                 "macroscopic_stress": result.macro_stress, "macro_strain": result.macro_strain,
                 "stress": result.cluster_stress,
                 "accumulated_plastic_strain": result.accumulated_plastic_strain,
                 "build_seconds": time.perf_counter() - start_time}
 
-    description = f"reference, {voxels} voxels, {config.geometry}, {config.materials}, {config.load_path}"
-    arrays = get_cached("reference", get_reference_parameters(load_path), description, compute)
+    arrays = get_cached("reference", get_reference_parameters(load_path), compute)
     no_iterations = np.zeros(step_count, dtype=int)
-    # A cache file without the reached strain holds a strain-controlled reference, which reached the imposed strain.
+    # Older, strain-controlled caches lack the reached strain.
     macro_strain = arrays.get("macro_strain", load_path.applied_macro_strain)
     result = LoadPathResult(clusters, arrays["macroscopic_stress"], macro_strain, load_path.turning_steps,
                             arrays["stress"],

@@ -1,8 +1,5 @@
-"""Every figure a run saves: the macroscopic stress-strain curves and stress errors, error against time, each entry's
-discretization of the cross-section, and a field's maps and profile.
-
-Every method is drawn the same way in every figure (method_styles). Only plot appearance is set here: this file imports
-no other file of the project, and report.py hands it plain arrays.
+"""Every figure a run saves, from plain arrays report.py hands it; plot appearance lives here only.
+Each method has one look in every figure (method_styles).
 """
 
 from typing import NamedTuple
@@ -15,14 +12,11 @@ import matplotlib.transforms
 
 ## ------- Shared Style ------- ##
 
-# Every figure's text in Computer Modern, the math included, so labels, ticks and symbols match. Tick labels go through
-# mathtext, since cmr10 has no minus sign of its own.
+# Computer Modern throughout; ticks through mathtext, since cmr10 has no minus sign.
 figure_style = {'font.family': 'serif', 'font.serif': ['cmr10'], 'mathtext.fontset': 'cm',
                 'axes.formatter.use_mathtext': True, 'axes.formatter.useoffset': False, 'savefig.dpi': 200}
 
-# One look per method, told apart by colour (Okabe–Ito, distinct under colour blindness) and by dash pattern. The
-# reference is solid black, drawn first so every method shows on top of it; TFA is a thinner dash drawn last, so it stays
-# visible where the curves agree.
+# Okabe–Ito colours (colour-blind safe) and dashes; the reference solid black underneath, TFA thin on top.
 method_styles = {
     "Reference":   {'color': 'black', 'linestyle': '-', 'zorder': 0},
     "FFT-TFA":     {'color': '#009E73', 'linestyle': (0, (6, 2, 1.5, 2)), 'zorder': 2},
@@ -35,42 +29,38 @@ load_path_style = {**figure_style, 'font.size': 12, 'axes.labelsize': 13, 'xtick
                    'ytick.labelsize': 11, 'legend.fontsize': 12, 'lines.linewidth': 1.8, 'axes.spines.top': False,
                    'axes.spines.right': False}
 legend_style = {'loc': 'outside upper center', 'frameon': False, 'handlelength': 3.2}
-# A method's schemes (config.py's inner lists), in the order listed: the first in its method's colour, the next ones
-# darker (negative: a mix with black) or lighter (positive: a mix with white), each with its own marker.
+# A method's schemes in order: its colour, then darker (negative, mixed with black) or lighter shades.
 scheme_shades = [0, -0.4, 0.45, -0.65]
 scheme_markers = ['o', 's', '^', 'D']
-# Legends wrap past this many entries, so that long labels stay inside the figure.
 legend_columns = 4
 
 def get_method(label):
-    """The method (or the reference) of an entry's label."""
+    """The method (or reference) of a label."""
     return next(method for method in method_styles if label.startswith(method))
 
 def get_display_label(label):
-    """An entry's label as figures show it: Computer Modern has no ² or ³ of its own."""
+    """² and ³ as math, which Computer Modern lacks."""
     return label.replace("²", "$^2$").replace("³", "$^3$")
 
 def get_scheme_color(method, scheme_index):
-    """The colour of a method's scheme: its method's colour, shaded by the scheme's place (scheme_shades)."""
+    """A scheme's shade of its method's colour."""
     color = np.array(matplotlib.colors.to_rgb(method_styles[method]['color']))
     shade = scheme_shades[scheme_index % len(scheme_shades)]
     return tuple(color * (1 + shade) if shade < 0 else color + shade * (1 - color))
 
 def get_line_styles(scheme_indices):
-    """Each label's line: its method's style in its scheme's colour. scheme_indices: label -> the place of its scheme
-    among its method's (0 for the reference)."""
+    """Each label's line style, in its scheme's colour."""
     return {label: {**method_styles[get_method(label)], 'color': get_scheme_color(get_method(label), index),
                     'label': get_display_label(label)} for label, index in scheme_indices.items()}
 
 def plot_lines(axis, x_values, values_per_label, line_styles):
-    """Each label's curve against x_values from the unloaded state, as far as it was solved, with an x where it stopped
-    early."""
+    """Each label's curve as far as it was solved, an x where it stopped."""
     for label, values in values_per_label.items():
         axis.plot(x_values[:len(values)], values, **line_styles[label])
         mark_method_failure(axis, x_values[1:], values[1:], len(values) - 1, line_styles[label]['color'])
 
 def style_panel(axis, ylabel, x_locator):
-    """A load-path panel's label, ticks and light grid behind the curves."""
+    """A panel's label, ticks and grid."""
     axis.set_ylabel(ylabel)
     axis.xaxis.set_major_locator(x_locator)
     axis.yaxis.set_major_locator(matplotlib.ticker.MaxNLocator(4))
@@ -78,8 +68,7 @@ def style_panel(axis, ylabel, x_locator):
     axis.set_axisbelow(True)
 
 def add_legend(figure, axis, columns=legend_columns):
-    """One legend above the figure for the lines of the given axis, wrapping past the given number of columns, or
-    sooner if a row would be wider than the figure."""
+    """One legend above the figure, wrapped to fit its width."""
     handles, labels = axis.get_legend_handles_labels()
     for column_count in range(min(len(handles), columns), 0, -1):
         legend = figure.legend(handles, labels, ncols=column_count, columnspacing=2.4, **legend_style)
@@ -88,7 +77,7 @@ def add_legend(figure, axis, columns=legend_columns):
         legend.remove()
 
 def save_panel_figure(row_count, draw_panels, xlabel, plot_path):
-    """A figure of panels three to a row on a shared x axis, drawn by draw_panels(axes), with one legend above."""
+    """Panels three to a row on a shared x axis, one legend above."""
     with plt.rc_context(load_path_style):
         figure, axes = plt.subplots(row_count, 3, squeeze=False, sharex=True, layout='constrained',
                                     figsize=(stress_strain_figure_width, 0.6 + stress_strain_row_height * row_count))
@@ -101,8 +90,7 @@ def save_panel_figure(row_count, draw_panels, xlabel, plot_path):
     plt.close(figure)
 
 def mark_method_failure(axis, x_values, values, completed_step_count, color):
-    """An x at the step the method gave up on, drawn level with the last value it produced so it reads as the curve
-    stopping rather than as a data point."""
+    """An x level with the last value, where a method gave up."""
     if completed_step_count >= len(x_values) or completed_step_count == 0:
         return
     axis.plot(x_values[completed_step_count], values[completed_step_count - 1], marker='x', markersize=9,
@@ -112,19 +100,16 @@ def mark_method_failure(axis, x_values, values, completed_step_count, color):
 
 macro_strain_component_labels = [r"$\bar{\varepsilon}_{11}$", r"$\bar{\varepsilon}_{22}$", r"$\bar{\varepsilon}_{33}$",
                                  r"$\bar{\gamma}_{12}$", r"$\bar{\gamma}_{23}$", r"$\bar{\gamma}_{13}$"]
-# Normal stresses on the top row, shears on the bottom, each as (component in the engineering order 11, 22, 33, 12,
-# 23, 13; its subscript).
+# Normal stresses on top, shears below: (Voigt component, subscript).
 stress_panel_rows = [[(0, "11"), (1, "22"), (2, "33")], [(4, "23"), (5, "13"), (3, "12")]]
-# A component whose stress stays below this fraction of the largest, for every method, is zero up to solver
-# tolerance and round-off.
+# Below this share of the largest stress, a component counts as zero.
 zero_stress_fraction = 1e-4
 stress_strain_figure_width = 11
 stress_strain_row_height = 2.7
 
 def get_load_axis(applied_macro_strain):
-    """The stress-strain curves' x axis, from the unloaded state, and its label. On a path along one direction: the
-    applied strain in % when one component is loaded, otherwise the load factor t of ε̄ = t ε̄max, labelled with ε̄max.
-    On any other path, the load step."""
+    """The x axis and its label: the strain (%) for one loaded component, the load factor along one direction, or
+    the load step."""
     strains = np.vstack([np.zeros(6), applied_macro_strain])
     if np.linalg.matrix_rank(applied_macro_strain) > 1:
         return np.arange(len(strains)), "Load step"
@@ -142,9 +127,8 @@ def get_load_axis(applied_macro_strain):
 
 def plot_stress_strain(stress_MPa_per_method, completed_step_count_per_method, applied_macro_strain, scheme_indices,
                        plot_path):
-    """Each entry's macroscopic stress (MPa, one row per step) against the applied strain, one panel per component, from
-    the unloaded state to the last step it solved. A row whose components are zero for every entry is left out (uniaxial
-    loading leaves every shear at zero), and a zero panel in a kept row shows only "0"."""
+    """Macroscopic stress (MPa) against applied strain, one panel per component; all-zero rows left out, a zero panel
+    shows "0"."""
     load_axis, load_axis_label = get_load_axis(applied_macro_strain)
     line_styles = get_line_styles({label: scheme_indices[label] for label in stress_MPa_per_method})
     solved_stress_MPa = {method: np.vstack([np.zeros(6), stress[:completed_step_count_per_method[method]]])
@@ -172,46 +156,16 @@ def plot_stress_strain(stress_MPa_per_method, completed_step_count_per_method, a
 
     save_panel_figure(len(panel_rows), draw_panels, load_axis_label, plot_path)
 
-## ------- Macroscopic Stress Errors ------- ##
-
-# Each stress component's subscript, in the engineering order 11, 22, 33, 12, 23, 13.
-stress_component_subscripts = ["11", "22", "33", "12", "23", "13"]
-error_zero_line_style = {'color': '0.6', 'linewidth': 0.8, 'zorder': 1}
-
-def plot_macro_stress_errors(error_percent_per_method, components, step_count, scheme_indices, plot_path):
-    """Each method's signed macroscopic stress error (%, one row per step it solved, one column per component in
-    components) against the load step, one panel per component, three to a row as in the stress-strain figure, from the
-    unloaded state (step 0, no error) to the last step the method solved. The load step, not the applied strain, so that
-    a cyclic path unrolls instead of folding back on itself."""
-    load_steps = np.arange(step_count + 1)
-    line_styles = get_line_styles({label: scheme_indices[label] for label in error_percent_per_method})
-
-    def draw_panels(axes):
-        for axis in axes.flat[len(components):]:
-            axis.set_visible(False)
-        for column, (axis, component) in enumerate(zip(axes.flat, components)):
-            subscript = stress_component_subscripts[component]
-            style_panel(axis, rf"$\Delta\bar{{\sigma}}_{{{subscript}}}\,/\,\max|\bar{{\sigma}}_{{{subscript}}}^{{\,"
-                              rf"\mathrm{{ref}}}}|$ (%)", matplotlib.ticker.MaxNLocator(5, integer=True))
-            axis.axhline(0, **error_zero_line_style)
-            plot_lines(axis, load_steps, {method: np.concatenate([[0], error[:, column]])
-                                          for method, error in error_percent_per_method.items()}, line_styles)
-
-    save_panel_figure(-(-len(components) // 3), draw_panels, "Load step", plot_path)
-
 ## ------- Error Against Time ------- ##
 
-# Where a point's label goes, tried in this order: (x, y offset in points, horizontal and vertical alignment), from
-# above right round to below left.
+# Where a point's label may go, tried in order: (dx, dy in points, alignments).
 point_label_places = [(6, 5, 'left', 'bottom'), (6, -5, 'left', 'top'), (-6, 5, 'right', 'bottom'),
                       (-6, -5, 'right', 'top')]
 error_marker_size = 6
 
 def label_points(figure, axis, points, marker_size):
-    """Labels each point (label, x, y) at the first of point_label_places where it stays inside the axes and overlaps
-    no marker and no label placed before. A label that fits at none is left out, since overlapping labels cannot be
-    read; the line still shows its point. Call it once the figure is otherwise complete, so the layout no longer moves
-    the points."""
+    """Labels each point (label, x, y) at the first place inside the axes that overlaps nothing; a label that fits
+    nowhere is left out. Call it once the layout is final."""
     renderer = figure.canvas.get_renderer()
     half_marker = renderer.points_to_pixels(marker_size) / 2
     centres = axis.transData.transform([(x, y) for _, x, y in points])
@@ -231,16 +185,14 @@ def label_points(figure, axis, points, marker_size):
             text.remove()
 
 def plot_error_against_time(schemes, panel_titles, plot_path):
-    """Each scheme's relative macroscopic stress error (%) against online time, one panel per title (a turning point),
-    one line per scheme through its entries in the order listed, each point labelled with what tells it from the
-    scheme's others (label_points). schemes: one dict per scheme, with its method, its place among its method's schemes
-    (index), its name, and its points, (point label, seconds, its error in each panel)."""
+    """Relative error (%) against online time, one panel per turning point, one line per scheme. schemes: dicts of
+    method, index, name and points (label, seconds, errors)."""
     with plt.rc_context(load_path_style):
         figure, axes = plt.subplots(1, len(panel_titles), squeeze=False, layout='constrained',
                                     figsize=(7, 5) if len(panel_titles) == 1 else (6 * len(panel_titles), 5))
         panel_points = []
         for panel, (axis, title) in enumerate(zip(axes.flat, panel_titles)):
-            ends, middles = [], []    # each scheme's coarsest and finest points are labelled first
+            ends, middles = [], []    # coarsest and finest points labelled first
             for scheme in schemes:
                 style = method_styles[scheme["method"]]
                 point_labels, seconds, errors = zip(*scheme["points"])
@@ -264,7 +216,7 @@ def plot_error_against_time(schemes, panel_titles, plot_path):
             axis.set_axisbelow(True)
         axes[0, 0].set_ylabel(r"$\|\bar\sigma - \bar\sigma^{\mathrm{ref}}\| \,/\, \|\bar\sigma^{\mathrm{ref}}\|$ (%)")
         add_legend(figure, axes[0, 0], columns=2 if len(panel_titles) == 1 else 3)
-        figure.canvas.draw()     # settles the layout, so the labels are placed where they will be drawn
+        figure.canvas.draw()     # settle the layout before placing labels
         for axis, points in zip(axes.flat, panel_points):
             label_points(figure, axis, points, error_marker_size)
         figure.savefig(plot_path)
@@ -274,11 +226,9 @@ def plot_error_against_time(schemes, panel_titles, plot_path):
 
 cross_section_style = {**figure_style, 'font.size': 12, 'axes.titlesize': 13}
 cross_section_panel_size = 4.2
-cross_section_legend_row_height = 0.3    # inches of figure height per row of the legend
+cross_section_legend_row_height = 0.3    # inches per legend row
 
-# k-means clusters are coloured in: each matrix cluster in its own lightened colour (tab20's dark colours, then its light
-# ones so neighbours differ, then tab20b's and tab20c's, greys left out so none looks like the inclusion; they repeat
-# past 53), the inclusion's clusters in greys.
+# k-means clusters: matrix ones in lightened tab20 colours (no greys), inclusion ones in greys.
 grey_tolerance = 0.1
 matrix_cluster_colors = np.array([color for color in plt.cm.tab20.colors[::2] + plt.cm.tab20.colors[1::2]
                                   + plt.cm.tab20b.colors + plt.cm.tab20c.colors
@@ -287,18 +237,15 @@ cluster_color_lightening = 0.25
 inclusion_cluster_greys = (0.62, 0.48, 0.76)
 
 class CellMap(NamedTuple):
-    """One entry's discretization on its element grid, with a title and a line of its settings. boundaries maps each
-    kind of line it draws ("voxel", "cluster", "partition", boundary_styles) to a map of ids on that grid, the line
-    running along every element edge whose two sides have different ids. element_phase are the phases on that grid.
-    fill_cluster_ids colours each element by its cluster (k-means clusters), or is None to show only the phases."""
+    """One entry's discretization: boundaries maps each kind of line (boundary_styles) to ids, drawn where neighbours
+    differ; fill_cluster_ids colours clusters in, or None for phases only."""
     title: str
     settings: str
     boundaries: dict
     element_phase: np.ndarray
     fill_cluster_ids: np.ndarray = None
 
-# The kinds of line, drawn in this order and named in the legend by what they bound: hairline grey for Spectral LS's
-# voxels, thin dark grey for the clusters, thick black on top for FFT-TFA's partitions, the cells of its FFT.
+# Drawn in this order: voxels, clusters, partitions on top.
 boundary_styles = {
     "voxel":     {'label': "voxel", 'color': '0.62', 'linewidth': 0.3},
     "cluster":   {'label': "cluster: uniform eigenstrain", 'color': '0.2', 'linewidth': 0.5},
@@ -307,8 +254,7 @@ boundary_styles = {
 frame_style = {'color': '0.1', 'linewidth': 0.8}
 
 def get_runs(rows, columns):
-    """Element edges, by the row they lie on and their column (sorted by row, then column), merged into straight runs:
-    each run's row, first column and stop column. No edges (one partition has no partition lines) give no runs."""
+    """Edges (row, column), sorted, merged into straight runs: (row, first, stop)."""
     if len(rows) == 0:
         return rows, columns, columns
     breaks = np.flatnonzero((np.diff(rows) != 0) | (np.diff(columns) != 1)) + 1
@@ -317,8 +263,7 @@ def get_runs(rows, columns):
     return rows[firsts], columns[firsts], columns[lasts] + 1
 
 def draw_boundaries(axis, ids, style):
-    """A line along every element edge inside the cross-section whose two sides have different ids, each straight run of
-    edges drawn as one line. The edges on the cell's periodic boundary are left to the panel's frame."""
+    """A line along every inner edge whose two sides have different ids, one per straight run."""
     edge_length = 1 / ids.shape[0]
     line_style = {key: value for key, value in style.items() if key != 'label'}
     rows, firsts, stops = get_runs(*np.nonzero(ids[1:] != ids[:-1]))
@@ -327,7 +272,7 @@ def draw_boundaries(axis, ids, style):
     axis.vlines((columns + 1) * edge_length, firsts * edge_length, stops * edge_length, **line_style)
 
 def get_cluster_image(cluster_ids, element_phase):
-    """An RGB image of the cross-section with every element in its cluster's colour."""
+    """Every element in its cluster's colour."""
     colors = np.zeros((cluster_ids.max() + 1, 3))
     matrix_clusters = np.unique(cluster_ids[element_phase == 0])
     inclusion_clusters = np.unique(cluster_ids[element_phase == 1])
@@ -338,10 +283,8 @@ def get_cluster_image(cluster_ids, element_phase):
     return colors[cluster_ids]
 
 def plot_cross_section(cell_maps, plot_path):
-    """One panel per entry: the phase of every element (inclusion dark), or its cluster's colour when the method's
-    clusters are coloured in, with the method's boundaries on top; one legend below for the kinds of line used."""
+    """One panel per entry, phases or clusters with boundaries on top, one legend below."""
     used_kinds = [kind for kind in boundary_styles if any(kind in cell_map.boundaries for cell_map in cell_maps)]
-    # The legend lies side by side under several panels, stacked under one, which is too narrow for a row.
     legend_columns = len(used_kinds) if len(cell_maps) > 1 else 1
     legend_rows = -(-len(used_kinds) // legend_columns)
     figure_height = cross_section_panel_size + 0.6 + cross_section_legend_row_height * legend_rows
@@ -362,7 +305,6 @@ def plot_cross_section(cell_maps, plot_path):
             axis.plot([0, 1, 1, 0, 0], [0, 0, 1, 1, 0], **frame_style)
             axis.set_title(f"{get_display_label(cell_map.title)}\n{cell_map.settings}")
             axis.set_axis_off()
-            # Square panels sit at the bottom of their slots, so the slots' spare height goes to the titles.
             axis.set_anchor('S')
         handles = [matplotlib.lines.Line2D([], [], **boundary_styles[kind]) for kind in used_kinds]
         figure.legend(handles=handles, loc='outside lower center', ncols=legend_columns, frameon=False,
@@ -374,20 +316,16 @@ def plot_cross_section(cell_maps, plot_path):
 
 field_map_style = {**figure_style, 'font.size': 13, 'axes.titlesize': 15, 'figure.titlesize': 14}
 field_map_panel_size = 4.2
-# The same colormap for both fields, so the two figures read alike; each colour bar's label names its field.
 field_map_colormap = 'jet'
-field_map_hidden_color = '0.8'    # elements a map leaves out (NaN), such as the inclusion in a matrix-only map
+field_map_hidden_color = '0.8'    # NaN elements, such as a hidden inclusion
 
 class FieldMap(NamedTuple):
-    """One method's map on its element grid (each element showing its cluster's value); maps may differ in resolution.
-    """
+    """One entry's map on its own element grid."""
     title: str
     values: np.ndarray
 
 def plot_field_maps(field_maps, label, title, value_min, value_max, plot_path):
-    """One map per entry, side by side on one colour scale between the given limits; label names the field and its unit
-    on the colour bar, whose ends point outwards where a map goes beyond them (those values take the end colour).
-    Elements without a value (NaN) are drawn in field_map_hidden_color."""
+    """One map per entry on one colour scale; the bar's ends point out where a map goes beyond it."""
     with plt.rc_context(field_map_style):
         figure, axes = plt.subplots(1, len(field_maps), squeeze=False, layout='constrained',
                                     figsize=(field_map_panel_size * len(field_maps) + 1.2, field_map_panel_size))
@@ -402,44 +340,5 @@ def plot_field_maps(field_maps, label, title, value_min, value_max, plot_path):
             axis.set_axis_off()
         figure.colorbar(image, ax=axes[0], label=label, shrink=0.85, extend=extend[below, above])
         figure.suptitle(title, color='0.3')
-        figure.savefig(plot_path)
-    plt.close(figure)
-
-## ------- Field Profiles ------- ##
-
-profile_inclusion_color = '0.93'    # the inclusion's stretches along the profile, where an elastic phase has no flow
-profile_figure_size = (11, 3.6)
-
-def plot_field_profiles(field_maps, profile_height, inclusion_map, label, title, side_length_mm, scheme_indices,
-                        plot_path):
-    """Each map's values along the horizontal line at profile_height (a fraction of the side), left to right as on the
-    maps, as steps (one value per element or voxel), in the style of the stress-strain figure. The inclusion's stretches
-    along the line, read from inclusion_map (True inside, the finest available grid), are shaded."""
-    def get_row(values):
-        return values[int(profile_height * len(values))]
-
-    def get_edges(values):
-        return np.linspace(0, side_length_mm, len(values) + 1)
-
-    with plt.rc_context(load_path_style):
-        figure, axis = plt.subplots(layout='constrained', figsize=profile_figure_size)
-        inclusion = get_row(inclusion_map)
-        edges = get_edges(inclusion)
-        changes = np.flatnonzero(np.diff(np.concatenate([[0], inclusion.astype(int), [0]])))
-        for first, stop in zip(changes[::2], changes[1::2]):
-            axis.axvspan(edges[first], edges[stop], color=profile_inclusion_color, linewidth=0, zorder=0)
-        line_styles = get_line_styles({field_map.title: scheme_indices[field_map.title] for field_map in field_maps})
-        for field_map in field_maps:
-            values = get_row(field_map.values)
-            axis.plot(get_edges(values), np.append(values, values[-1]), drawstyle='steps-post',
-                      **line_styles[field_map.title])
-        axis.set_xlim(0, side_length_mm)
-        axis.set_ylim(bottom=0)
-        axis.yaxis.set_major_locator(matplotlib.ticker.MaxNLocator(4))
-        axis.grid(True, color='0.9', linewidth=0.8)
-        axis.set_axisbelow(True)
-        axis.set_ylabel(label)
-        axis.set_xlabel(f"x (mm), along the middle element row at mid-thickness. {title}")
-        add_legend(figure, axis)
         figure.savefig(plot_path)
     plt.close(figure)

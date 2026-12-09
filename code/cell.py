@@ -1,47 +1,40 @@
-"""The periodic cell and its three grids, from fine to coarse:
+"""The periodic cell and its three grids, fine to coarse:
 
-  elements    a regular mesh of hexahedra over the cubic cell, which resolves the geometry (each element is either
-              matrix or inclusion: its phase);
-  partitions  a regular lattice of blocks of k × k × k elements (columns of k × k through the thickness when the
-              geometry does not vary along z): the cells of FFT-TFA's FFT;
-  clusters    groups of elements of one phase inside one partition, each with one material state: one strain, stress
-              and plastic strain. Every method keeps one material state per cluster.
+  elements    a regular mesh over the cell, each matrix or inclusion (its phase);
+  partitions  blocks of k × k × k elements (k × k columns for shapes constant along z), the cells of FFT-TFA's FFT;
+  clusters    elements of one phase in one partition sharing one material state.
 
-Spectral LS uses the same code with one partition and one cluster per element. Also here: the materials, k-means
-clustering, peak memory and the cache of expensive results (E and P, the reference).
+Also: the materials, k-means, peak memory and the cache (E and P, the reference).
 """
 
 import hashlib
-import heapq
 import re
 import warnings
 from typing import NamedTuple
 import numpy as np
 import scipy.cluster.vq
+import scipy.spatial
 
 import config
 
 ## ------- Shapes ------- ##
 
-# The inclusion shapes whose geometry does not vary along z. They get one element layer, which is exact, and so one
-# partition layer (columns through the thickness); every other shape is meshed and partitioned alike along x, y and z.
+# Shapes constant along z get one element layer, which is exact, and columns of partitions.
 shapes_constant_along_z = ("fiber", "laminate", "random fibers")
 
 def get_geometry():
-    """The geometry config.py names: its shape and the shape's own settings."""
+    """The geometry config.py names."""
     return config.all_geometries[config.geometry]
 
 def is_shape_constant_along_z():
-    """Whether the geometry config.py names does not vary along z, so one element layer resolves it."""
+    """Whether one element layer resolves the geometry."""
     return get_geometry()["shape"] in shapes_constant_along_z
 
-# The shapes of equal inclusions at random positions, and the dimension they are placed in: fibers by their (x, y)
-# centres, spheres by their (x, y, z) centres.
+# Random shapes and the dimension their centres are placed in.
 random_shape_dimensions = {"random fibers": 2, "random spheres": 3}
 
 def get_random_radius():
-    """The radius of each inclusion of a random shape: equal fibers that together fill volume_fraction of the
-    section, or equal spheres that fill it of the cell."""
+    """The radius of equal fibers (or spheres) that fill volume_fraction of the cell."""
     geometry = get_geometry()
     share = geometry["volume_fraction"] / geometry["count"]
     if random_shape_dimensions[geometry["shape"]] == 2:
@@ -49,13 +42,12 @@ def get_random_radius():
     return config.cell_side * np.cbrt(3 * share / (4 * np.pi))
 
 def get_periodic_offsets(points, centre):
-    """Each point's offset from centre, to the nearest of the centre's periodic images."""
+    """Each point's offset from centre's nearest periodic image."""
     offsets = points - centre
     return offsets - config.cell_side * np.round(offsets / config.cell_side)
 
 def get_random_centres():
-    """The centres of a random shape's inclusions, one row each, (x, y) for fibers and (x, y, z) for spheres
-    (config.py): by random sequential addition, and if that jams, the rest at random and every overlap pushed apart."""
+    """The inclusions' centres: random sequential addition, and if that jams, the rest at random, pushed apart."""
     geometry = get_geometry()
     dimension = random_shape_dimensions[geometry["shape"]]
     count = geometry["count"]
@@ -69,9 +61,7 @@ def get_random_centres():
             if len(centres) == count:
                 return centres
     centres = np.vstack([centres, random_generator.uniform(0, config.cell_side, (count - len(centres), dimension))])
-    # Each pass moves both inclusions of every pair closer than minimum_distance apart by half the shortfall from
-    # (1 + push_margin) × minimum_distance, all pairs at once: pushing to minimum_distance itself would only
-    # approach it.
+    # Each pass moves every overlapping pair apart by half its shortfall from (1 + push_margin) × minimum_distance.
     for _ in range(config.push_passes):
         offsets = get_periodic_offsets(centres[None, :, :], centres[:, None, :])
         distances = np.sqrt(np.sum(offsets**2, axis=2))
@@ -90,13 +80,13 @@ def get_random_centres():
                      "push_passes.")
 
 def is_inside_inclusion(centres):
-    """Whether each point, one (x, y, z) row each, lies inside the inclusion. A new shape goes here, in
-    config.check_geometry and in get_geometry_parameters (and in shapes_constant_along_z if it is constant along z)."""
+    """Whether each (x, y, z) point lies in the inclusion. A new shape goes here, in config.check_geometry and
+    get_geometry_parameters."""
     geometry = get_geometry()
     if geometry["shape"] in random_shape_dimensions:
-        radius, dimension = get_random_radius(), random_shape_dimensions[geometry["shape"]]
-        return np.any([np.sum(get_periodic_offsets(centres[:, :dimension], centre)**2, axis=1) < radius**2
-                       for centre in get_random_centres()], axis=0)
+        # Each point's distance to its nearest inclusion centre, across the periodic cell.
+        tree = scipy.spatial.cKDTree(get_random_centres(), boxsize=config.cell_side)
+        return tree.query(centres[:, :random_shape_dimensions[geometry["shape"]]])[0] < get_random_radius()
     offsets_from_centre = centres - config.cell_side / 2
     if geometry["shape"] == "laminate":
         return np.abs(offsets_from_centre[:, 0]) < geometry["thickness"] / 2
@@ -111,17 +101,15 @@ def is_inside_inclusion(centres):
 ## ------- Mesh ------- ##
 
 class Mesh(NamedTuple):
-    """The elements of the periodic cubic cell, each in one partition. Lattices are indexed [z, y, x], x fastest when
-    flattened. A shape constant along z has one element layer and one partition layer (columns through the thickness);
-    every other shape is meshed and partitioned alike along x, y and z."""
+    """The elements, each in one partition. Lattices are indexed [z, y, x], x fastest."""
     element_shape: tuple             # elements along [z, y, x]
     partition_shape: tuple           # partitions along [z, y, x]
-    element_phase: np.ndarray        # every element's phase: 0 matrix, 1 inclusion
-    element_partition: np.ndarray    # every element's partition
+    element_phase: np.ndarray        # 0 matrix, 1 inclusion
+    element_partition: np.ndarray
 
     @property
     def partition_size(self):
-        """A partition's size in elements, along [z, y, x]."""
+        """A partition's elements along [z, y, x]."""
         return np.array(self.element_shape) // np.array(self.partition_shape)
 
     @property
@@ -138,7 +126,7 @@ class Mesh(NamedTuple):
 
     @property
     def element_size(self):
-        """An element's side lengths along [z, y, x]."""
+        """An element's sides along [z, y, x]."""
         return config.cell_side / np.array(self.element_shape)
 
     @property
@@ -147,8 +135,7 @@ class Mesh(NamedTuple):
         return size_x * size_y * size_z
 
 def get_mesh(elements, partitions):
-    """The mesh of `elements` per side, grouped into `partitions` per side, with every element's phase: 1 where its
-    centre lies inside the inclusion."""
+    """`elements` per side in `partitions` per side, each element's phase from its centre."""
     layers = (1, 1) if is_shape_constant_along_z() else (elements, partitions)
     element_shape, partition_shape = (layers[0], elements, elements), (layers[1], partitions, partitions)
     z, y, x = np.indices(element_shape).reshape(3, -1)
@@ -161,14 +148,14 @@ def get_mesh(elements, partitions):
 ## ------- Materials ------- ##
 
 class Materials(NamedTuple):
-    """The material properties, one row per material state (cluster)."""
+    """Material properties, one row per cluster."""
     phase: np.ndarray                # 0 matrix, 1 inclusion
-    L: np.ndarray                    # the elastic stiffness, 6 × 6 in engineering Voigt notation
-    yield_stress: np.ndarray         # infinite for a phase that stays elastic
+    L: np.ndarray                    # elastic stiffness, 6 × 6 engineering Voigt
+    yield_stress: np.ndarray         # infinite for an elastic phase
     hardening_modulus: np.ndarray
 
 def get_L(elastic_modulus, poisson_ratio):
-    """Isotropic elastic stiffness in engineering Voigt notation (ε11, ε22, ε33, γ12, γ23, γ13)."""
+    """Isotropic elastic stiffness in engineering Voigt notation."""
     lame_lambda   = elastic_modulus * poisson_ratio / ((1 + poisson_ratio) * (1 - 2 * poisson_ratio))
     shear_modulus = elastic_modulus / (2 * (1 + poisson_ratio))
     L = np.zeros((6, 6))
@@ -177,23 +164,22 @@ def get_L(elastic_modulus, poisson_ratio):
     return L
 
 def get_phase_properties(name):
-    """A phase's properties ("matrix" or "inclusion") in the material set config.py names."""
+    """"matrix" or "inclusion" in config.py's materials."""
     return config.all_materials[config.materials][name]
 
 def get_matrix_L():
-    """The matrix's elastic stiffness L_m, the reference medium of FFT-TFA."""
+    """L_m, FFT-TFA's reference medium."""
     return get_L(get_phase_properties("matrix")["E"], get_phase_properties("matrix")["poisson"])
 
 def get_inclusion_L():
-    """The inclusion's elastic stiffness."""
     return get_L(get_phase_properties("inclusion")["E"], get_phase_properties("inclusion")["poisson"])
 
 def get_value_per_phase(matrix_value, inclusion_value, phase):
-    """Each entry of phase replaced by the matrix's or the inclusion's value."""
+    """The matrix's or the inclusion's value for each entry of phase."""
     return np.array([matrix_value, inclusion_value])[phase]
 
 def get_materials(phase):
-    """The material properties of every cluster, given each cluster's phase."""
+    """Every cluster's material properties, from its phase."""
     matrix, inclusion = get_phase_properties("matrix"), get_phase_properties("inclusion")
     return Materials(
         phase=phase,
@@ -204,14 +190,13 @@ def get_materials(phase):
 ## ------- Clusters ------- ##
 
 class Clusters(NamedTuple):
-    """A method's clusters and where they lie. A cluster is a set of elements of one phase in one partition, with one
-    material state (one strain, stress and eigenstrain). Clusters are numbered partition by partition, so a partition's
-    clusters are consecutive. Clusters have unequal volumes, so every cell average goes through average."""
-    mesh: Mesh                         # the elements the clusters group
+    """A method's clusters, numbered partition by partition. Their volumes differ, so cell averages go through
+    average."""
+    mesh: Mesh
     materials: Materials               # one row per cluster
-    share: np.ndarray                  # each cluster's share of its partition's volume, v(a)
-    element_cluster: np.ndarray        # the cluster of every element
-    cluster_partition: np.ndarray      # the partition of each cluster
+    share: np.ndarray                  # each cluster's share of its partition, v(a)
+    element_cluster: np.ndarray
+    cluster_partition: np.ndarray
 
     @property
     def cluster_count(self):
@@ -223,69 +208,33 @@ class Clusters(NamedTuple):
 
     @property
     def element_counts(self):
-        """The number of elements in each cluster."""
+        """Each cluster's elements."""
         return np.bincount(self.element_cluster, minlength=self.cluster_count)
 
     def average(self, values):
-        """The volume average over the cell of one value per cluster (rows of values). The cell's volume is
-        partition_count partition volumes."""
+        """The cell average of one value per cluster."""
         weights = self.share.reshape(-1, *[1] * (np.ndim(values) - 1))
         return np.sum(weights * values, axis=0) / self.partition_count
 
 def cluster_by_phase(mesh):
-    """The simplest clusters: each partition's part in each phase, one cluster for a single-phase partition, two for a
-    mixed one. Returns every element's cluster. A cluster's key is 2 × partition + phase, so the clusters are numbered
-    partition by partition, matrix first."""
+    """Each partition's part in each phase as one cluster, matrix first. Returns every element's cluster."""
     _, element_cluster = np.unique(2 * mesh.element_partition + mesh.element_phase, return_inverse=True)
     return element_cluster
 
 def run_k_means(features, cluster_count, rng):
-    """scipy's k-means (Lloyd iterations from a seeded start) into cluster_count clusters: each row's label."""
+    """scipy's k-means: each row's label."""
     with warnings.catch_warnings():
-        # An empty cluster is dropped by the caller, and run.py prints how many clusters there are.
+        # Empty clusters are dropped by the caller.
         warnings.filterwarnings("ignore", "One of the clusters is empty")
         _, labels = scipy.cluster.vq.kmeans2(features, cluster_count, iter=config.k_means_iterations,
                                              minit=config.k_means_start, rng=rng)
     return labels
 
-def run_nested_k_means(features, cluster_count, rng):
-    """Nested (bisecting) k-means: start from one cluster, and split the cluster with the largest squared distance to
-    its mean in two by k-means, until there are cluster_count clusters or none can be split. Each cluster is a union of
-    clusters of any larger count, so refining nests, and every split is a k-means of 2, much cheaper than one of
-    cluster_count. Returns each row's label."""
-    labels = np.zeros(len(features), dtype=int)
-
-    def candidate(label):
-        """(minus the cluster's squared error, its label, its rows): heapq pops the largest error first."""
-        rows = np.flatnonzero(labels == label)
-        return -np.sum((features[rows] - features[rows].mean(axis=0))**2), label, rows
-
-    candidates = [candidate(0)]
-    label_count = 1
-    while label_count < cluster_count and candidates:
-        squared_error, label, rows = heapq.heappop(candidates)
-        if squared_error == 0:       # one distinct feature left: the largest error is zero, none can be split
-            break
-        halves = run_k_means(features[rows], 2, rng)
-        if halves.min() == halves.max():
-            continue                 # k-means left one half empty: keep the cluster whole
-        labels[rows[halves == 1]] = label_count
-        heapq.heappush(candidates, candidate(label))
-        heapq.heappush(candidates, candidate(label_count))
-        label_count += 1
-    return labels
-
 def cluster_by_k_means(mesh, element_features, matrix_clusters, inclusion_clusters):
-    """Clusters by k-means: each partition's part in each phase is split by k-means on its elements' features (one row
-    per element: the elastic strain concentration, Liu–Bessa–Liu 2016, section 2.2.1), plain or nested as
-    config.k_means_method says. Returns every element's cluster.
-
-    A partition's matrix part gets up to matrix_clusters clusters and its inclusion part up to inclusion_clusters, fewer
-    when a part has fewer distinct features; clusters k-means leaves empty are dropped. A cluster's key is
-    (2 × partition + phase) × the larger count + its label in its part, so the clusters are numbered partition by
-    partition, matrix first, and with one cluster per part this is cluster_by_phase."""
+    """Each partition's part in each phase split by k-means on its elements' elastic strain concentration
+    (Liu–Bessa–Liu 2016, section 2.2.1), up to the given counts, empty clusters dropped. Returns every element's
+    cluster; one cluster per part is cluster_by_phase."""
     rng = np.random.default_rng(config.k_means_seed)
-    split = run_k_means if config.k_means_method == "plain" else run_nested_k_means
     cluster_counts = (matrix_clusters, inclusion_clusters)
     part_keys = 2 * mesh.element_partition + mesh.element_phase
     part_order = np.argsort(part_keys, kind="stable")
@@ -297,12 +246,12 @@ def cluster_by_k_means(mesh, element_features, matrix_clusters, inclusion_cluste
                             len(np.unique(features, axis=0)))
         if cluster_count == 1:
             continue
-        labels[elements] = split(features, cluster_count, rng)
+        labels[elements] = run_k_means(features, cluster_count, rng)
     _, element_cluster = np.unique(part_keys * max(cluster_counts) + labels, return_inverse=True)
     return element_cluster
 
 def get_clusters(mesh, element_cluster):
-    """The Clusters, given every element's cluster (from cluster_by_phase or cluster_by_k_means)."""
+    """The Clusters of every element's cluster."""
     if mesh.element_phase.min() == mesh.element_phase.max():
         raise ValueError("Every element is the same phase, so the cell is homogeneous: the inclusion is too small or "
                          "too large for this element grid.")
@@ -320,15 +269,14 @@ def get_clusters(mesh, element_cluster):
 ## ------- Memory ------- ##
 
 def get_memory_MB(field):
-    """A line of the kernel's account of this process: VmRSS (now) or VmHWM (the peak since run.reset_peak_memory)."""
+    """VmRSS (now) or VmHWM (peak since run.reset_peak_memory) of this process."""
     with open("/proc/self/status") as status:
         return int(re.search(rf"{field}:\s+(\d+) kB", status.read()).group(1)) / 1024
 
 ## ------- Cache ------- ##
 
 def get_cache_path(kind, parameters):
-    """One file per parameter set, so switching between configurations reuses each one's results instead of overwriting
-    a single file. The name is a hash of every parameter, so a file that exists matches them."""
+    """One file per parameter set, named by a hash of every parameter."""
     digest = hashlib.sha256()
     for name in sorted(parameters):
         value = np.asarray(parameters[name])
@@ -336,9 +284,8 @@ def get_cache_path(kind, parameters):
         digest.update(value.tobytes())
     return config.cache_folder / f"{kind}_{digest.hexdigest()[:12]}.npz"
 
-def get_cached(kind, parameters, description, compute):
-    """A dict of arrays, from its cache file for these parameters when it exists, otherwise from compute(), and saved
-    there with its description, which `run.py cache` lists."""
+def get_cached(kind, parameters, compute):
+    """A dict of arrays from its cache file, or from compute() and saved there."""
     cache_path = get_cache_path(kind, parameters)
     if cache_path.exists():
         print(f"{cache_path.name}: loaded from cache.")
@@ -347,26 +294,17 @@ def get_cached(kind, parameters, description, compute):
     print(f"{cache_path.name}: no cache found, computing.")
     arrays = compute()
     config.cache_folder.mkdir(parents=True, exist_ok=True)
-    np.savez(cache_path, **arrays, description=description)
+    np.savez(cache_path, **arrays)
     return arrays
 
-def get_cache_entries():
-    """Every cache file and its description."""
-    entries = []
-    for cache_path in sorted(config.cache_folder.glob("*.npz")):
-        with np.load(cache_path) as cached:
-            entries.append((cache_path, str(cached["description"]) if "description" in cached.files else ""))
-    return entries
-
 def get_geometry_parameters():
-    """Every input that sets the geometry, for a cache key: the cell, the shape and the shape's own inputs. The keys'
-    names are hashed into the cache files' names, so renaming one makes every existing cache file unreachable."""
+    """Every input that sets the geometry, for cache keys. Renaming a key orphans every cache file."""
     geometry = get_geometry()
     parameters = {"domain_side_length": config.cell_side, "inclusion_shape": geometry["shape"]}
     if geometry["shape"] in ("laminate", "laminate_z"):
         parameters["layer_thickness"] = geometry["thickness"]
     elif geometry["shape"] == "random fibers":
-        # The centres stand for the count, volume fraction, gap and seed that placed them.
+        # The centres stand for the count, volume fraction, gap and seed.
         parameters["fiber_radius"] = get_random_radius()
         parameters["fiber_centres"] = get_random_centres()
     elif geometry["shape"] == "random spheres":

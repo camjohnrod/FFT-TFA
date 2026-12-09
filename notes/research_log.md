@@ -132,6 +132,16 @@ polarization per inclusion part) is nearly all of the elastic error and converge
 exact-residual solver stays useful as a diagnostic, since it isolates A2; the lever for elastic accuracy is a richer
 inclusion polarization.
 
+**Paused (2026-12-09): exact neighbours at degree 0 against the degree.** The advisor's idea for one simple lever:
+the corrections reach r partitions away (exact neighbours), every partition beyond through its mean. A prototype
+(outside the repository, deleted for the cleanup; `reach` before commit 2fea144 is the same idea) passed its checks
+(full reach equal to the element-level operator to 1e-15, mutations caught). Partial elastic results, 35 % fibers on a
+256² image, glass/PA elastic, uniaxial stress, against Spectral LS on the same image, error at tension / shear: 32²
+partitions, degree 1 1.9 / 2.3 % against reach 1 3.0 / 3.3 % and reach 2 2.3 / 2.7 %; 64², degree 1 1.3 / 1.5 % against
+reach 2 1.8 / 2.1 %, degree 1 also faster online and storing 4–10× less. Degree 0 at reach 0 looked best in tension
+(0.17 % at 64²) only by the stiff neighbour error offsetting A2; reach 1 removes it (2.1 %). Not yet run: the exact
+clustered answers (to split off the far field's error) and the plastic problem. Open.
+
 **Tried and set aside** (not to redo without a new reason):
 - For FFT-TFA, one fiber part per fiber in each partition: stiffer and less accurate.
 - A per-partition block-Jacobi preconditioner: fewer GMRES iterations, slower overall.
@@ -154,9 +164,11 @@ inclusion polarization.
   accuracy).
 - SCA's residual in total form with a self-consistent C0, 2026-11-12: C0 then moves the whole solution, the fit has no
   root and the loop runs away; hence SC-1 in increments.
-- Removed in the cleanups (git tags `pre-cleanup`, `pre-cleanup-2`, `pre-cleanup-3`): fixed-point solvers,
-  FFT-preconditioned TFA, the FE kernel for P0, the coarse LS lattice, CP (the earlier method), the Fourier
-  preconditioner, softening, and FFT-TFA's truncation to neighbouring partitions (`reach`).
+- Removed in the cleanups (git tags `pre-cleanup`, `pre-cleanup-2`, `pre-cleanup-3`, `pre-cleanup-4`): fixed-point
+  solvers, FFT-preconditioned TFA, the FE kernel for P0, the coarse LS lattice, CP (the earlier method), the Fourier
+  preconditioner, softening, FFT-TFA's truncation to neighbouring partitions (`reach`); and on 2026-12-09, for a
+  lighter teaching code, nested k-means, the per-component error table and figure, the field profiles and
+  `run.py cache`.
 
 1. **Literature.** The scheme is the precorrected-FFT idea (and kin of the fast multipole method and particle–mesh
    Ewald) applied to clusters. Find and read, cover to cover, those methods' foundational papers and any use of them for

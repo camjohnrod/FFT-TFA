@@ -28,8 +28,10 @@ before proposing a direction, and don't redo what it sets aside without a new re
   helpers; optimize only where the code stays readable; a fair comparison between methods. Each module opens with a
   docstring saying what it does in plain words, functions and classes carry docstrings, and names are short but say
   what a thing is.
-- **Docs and comments stand on their own:** comments cite equations and papers, never the history of a decision, and
-  no doc but the research log carries dates or the story of how something came about.
+- **Docs and comments stand on their own, and stay short:** the code should feel lightweight. A module docstring of a
+  few lines, a one-line docstring per function (two where the math needs it), comments only for what the code cannot
+  say; the theory lives in the lecture, which comments cite by equation (FT-4, LS-10, …) and papers, never the history
+  of a decision. No doc but the research log carries dates or the story of how something came about.
 - **All knobs live in `code/config.py`, and only there:** a new knob goes there with a comment, never as a literal
   elsewhere, solver internals and check tolerances included. Exceptions: plot appearance in `plots.py`, check problems
   in `check.py`. config.py's first screen is the problem (one name from each list in its section 4) and what to
@@ -55,8 +57,7 @@ before proposing a direction, and don't redo what it sets aside without a new re
 - **Clusters lie inside partitions:** k-means inside each partition's part in each phase, or those parts themselves,
   with no smoothing of the features. Cell-wide clusters fragment into many parts per partition, and FFT-TFA's cost
   grows with the parts (research log). SCA's clusters are cell-wide by definition: `run.get_entry_clusters` gives it
-  one partition. `k_means_method` applies to every method alike: `"plain"` (default), or `"nested"` (bisecting, faster for SCA,
-  clusters nest under refinement); check.py pins `"plain"` and runs one problem nested.
+  one partition.
 - **One element kernel for every LS method** (`element_kernel`: `"Willot"`, the default, or `"Moulinec-Suquet"`;
   `ls_model.get_element_kernel`, lecture appendix B.1): FFT-TFA, SCA, Spectral LS, the reference and the k-means
   features share it, never one per entry, so the comparison stays fair. TFA is FE whatever it says. check.py runs
@@ -88,7 +89,6 @@ From the repository root:
 python code/run.py                # solve config.py's entries; a new folder in code/output/
 python code/run.py preview        # what that would need, and the cross-section; solves nothing
 python code/run.py replot latest  # redraw a saved run with config.py's figure settings (section 3)
-python code/run.py cache          # list code/cache/
 python code/check.py              # the test, under a minute
 python code/check.py save         # the same, then save the results
 python notes/figures/make_figures.py  # the lecture's figures (under a minute)
@@ -108,8 +108,7 @@ nothing).
 because **no module reads `config` at import time**: no `config.x` in default arguments or module-level constants.
 A renamed config input must be renamed in `pinned_inputs` too.
 
-`python` is the base miniforge environment's (Python 3.12, with `numpy`, `scipy`, `matplotlib` and `tqdm`); the
-`fenics-env`/`fenicsx-env` conda envs are unrelated. Entry points import `config` before numpy, since config.py sets
+`python` is the project's `.venv/bin/python` (Python 3.12, with `numpy`, `scipy`, `matplotlib` and `tqdm`). Entry points import `config` before numpy, since config.py sets
 the thread environment variables (and so never imports numpy itself); online FFTs use `scipy.fft` with
 `workers=config.thread_count`. Linux only (`/proc` for peak memory, `fork` for the entries' processes).
 

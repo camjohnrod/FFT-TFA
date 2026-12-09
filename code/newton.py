@@ -1,12 +1,8 @@
-"""What every method shares: solving one load step by Newton's method.
+"""What every method shares: one load step solved by Newton–Krylov with a line search.
 
-Every method writes the load step as a residual equation r(ε) = 0 in its unknown strains ε (one row of 6 per cluster,
-or per element for Spectral LS) and solves it by Newton: at the current strain, solve the linearized equation
-J δε = −r for a correction δε by a Krylov method (GMRES here, or conjugate gradients for Spectral LS, in ls_model), step
-along it with a backtracking line search, and repeat until the residual is small. Solver runs that loop; a method only
-says how to evaluate its residual (evaluate) and how to compute a Newton correction (get_newton_correction).
-Also here: helpers for fields of 6 × 6 blocks, which every method uses, and which directions of the cell are stress-free
-(config.unloaded_directions; lecture, appendix F, equations SF-*).
+A method writes the step as r(ε) = 0 in its strains (a row of 6 per cluster) and supplies evaluate (the residual) and
+get_newton_correction (J δε = −r, by GMRES, or CG for Spectral LS). Also: 6 × 6 block helpers and the stress-free
+directions (lecture, appendix F).
 """
 
 from typing import NamedTuple
@@ -18,39 +14,37 @@ import config
 from material import PlasticState
 
 class StepResult(NamedTuple):
-    """A solved load step: every cluster's strain, stress and plastic state, and the iterations it took."""
+    """A solved load step."""
     strain: np.ndarray
     stress: np.ndarray
     plastic_state: PlasticState
     newton_iteration_count: int
-    krylov_iteration_count: int    # GMRES or CG iterations, summed over the step's Newton corrections
+    krylov_iteration_count: int    # summed over the step's Newton corrections
 
 class Evaluation(NamedTuple):
-    """A method's state at one strain: the strain itself (a method may adjust it while evaluating, as TFA's elastic
-    reset does), the candidate plastic state and stress, and the residual."""
+    """A method's state at one strain (which it may adjust, as TFA's elastic reset does)."""
     strain: np.ndarray
     plastic_state: PlasticState
     stress: np.ndarray
     residual: np.ndarray
 
 class SolverDidNotConverge(RuntimeError):
-    """A load step the method cannot solve. The method stops there; the others carry on."""
+    """A load step the method cannot solve: it stops there, the others carry on."""
 
 ## ------- Fields of 6 × 6 Blocks ------- ##
 
 def apply_blocks(blocks, rows):
-    """One 6 × 6 block times one row of 6, row by row: blocks[p] @ rows[p] for every p."""
+    """blocks[p] @ rows[p] for every p."""
     return np.einsum('pij,pj->pi', blocks, rows)
 
 def assemble_blocks(blocks, rows, columns, shape):
-    """A sparse matrix of the given shape holding the dense blocks, block p at the global rows[p] and columns[p];
-    entries that land on the same place are summed, as in finite-element assembly."""
+    """A sparse matrix of 6 × 6 blocks at the given rows and columns, overlaps summed."""
     rows = np.broadcast_to(rows[:, :, None], blocks.shape)
     columns = np.broadcast_to(columns[:, None, :], blocks.shape)
     return scipy.sparse.coo_matrix((blocks.ravel(), (rows.ravel(), columns.ravel())), shape=shape).tocsr()
 
 def get_block_indices(block_numbers):
-    """The six rows (or columns) of each numbered 6 × 6 block: 6 × number + 0, ..., 5."""
+    """The six rows of each numbered block."""
     return 6 * block_numbers[:, None] + np.arange(6)
 
 def apply_sparse(matrix, rows):
@@ -59,59 +53,44 @@ def apply_sparse(matrix, rows):
 
 ## ------- Residual Size ------- ##
 
-# The tensor norm from Voigt components. A strain's engineering shear (lecture, appendix I) is twice the tensor shear, so its squares
-# are weighted by ½; a stress holds each shear once, while the tensor has it twice, so its squares are weighted by 2.
+# Tensor norms from Voigt components: a strain's engineering shear counts ½, a stress's shear 2 (lecture, appendix I).
 tensor_norm_weights = np.array([1, 1, 1, 0.5, 0.5, 0.5])
 stress_norm_weights = 1 / tensor_norm_weights
 
 def get_strain_norm(strain, average=np.mean):
-    """The root mean square of each row's tensor norm, the mean taken by average (a volume average for clusters of
-    unequal volume)."""
+    """The root mean square of each row's tensor norm."""
     squared_tensor_norms = np.sum(tensor_norm_weights * np.atleast_2d(strain)**2, axis=1)
     return np.sqrt(average(squared_tensor_norms))
 
 def get_relative_residual(residual, macro_strain, average):
-    """The size of a strain residual relative to the imposed strain, never divided by less than
-    residual_strain_scale_floor, so that it stays meaningful where the imposed strain passes through zero."""
+    """The residual over the imposed strain, never over less than residual_strain_scale_floor."""
     strain_scale = max(get_strain_norm(macro_strain), config.residual_strain_scale_floor)
     return get_strain_norm(residual, average) / strain_scale
 
 ## ------- Stress-Free Directions (SF-1, SF-3) ------- ##
 
 def get_stress_free_components():
-    """Which of the six components of the macroscopic stress are kept at zero, the cell's mean strain there being free
-    (SF-1): none when config.unloaded_directions is "fixed"; when "free", those the load path never strains, so a path
-    along one component is uniaxial stress (Liu–Bessa–Liu 2016, eq. 11)."""
+    """SF-1: with unloaded_directions "free", the components the load path never strains carry no stress."""
     if config.unloaded_directions == "fixed":
         return np.zeros(6, dtype=bool)
     return ~np.any(np.array(config.all_load_paths[config.load_path], dtype=float) != 0, axis=0)
 
 def get_free_compliance(stiffness, stress_free):
-    """SF-3: the compliance of the stress-free components alone, the inverse of the stiffness's block on them, and zero
-    on the others. It is the mean strain the cell gives way by per unit of mean stress it would otherwise carry there;
-    with no stress-free component it is zero."""
+    """SF-3: the inverse of the stiffness's stress-free block, zero elsewhere."""
     free_compliance = np.zeros((6, 6))
     free_block = np.ix_(stress_free, stress_free)
     free_compliance[free_block] = np.linalg.inv(stiffness[free_block])
     return free_compliance
 
 def get_free_strain(free_compliance, C0, mean_polarization, macro_strain):
-    """SF-2: the mean strain an LS method's cell takes in its stress-free components, on top of the imposed strain ε̄:
-    −S_F (C0 ε̄ + ⟨τ⟩), with S_F the free compliance of its reference medium C0 and ⟨τ⟩ the cell's mean polarization.
-    C0 ε̄ + ⟨τ⟩ is the mean stress the cell would carry if its mean strain stayed ε̄; the cell gives way until that
-    stress is gone from the stress-free components (Schneider 2021, section 4.2, there for C0 a multiple of the
-    identity)."""
+    """SF-2: the mean strain an LS cell takes in its stress-free components, −S_F (C0 ε̄ + ⟨τ⟩)."""
     return -free_compliance @ (C0 @ macro_strain + mean_polarization)
 
 ## ------- Newton Correction by GMRES ------- ##
 
 def solve_by_gmres(apply_jacobian, residual, apply_preconditioner=None):
-    """Solves J δε = −r by GMRES, with J given only through its product apply_jacobian on fields of rows of 6, until
-    ‖r + J δε‖ is below krylov_tolerance ‖r‖, restarting every gmres_restart iterations. Returns δε and the number of
-    GMRES iterations.
-
-    A preconditioner M⁻¹ acts on the right: GMRES solves J M⁻¹ y = −r and δε = M⁻¹ y, so it still measures the residual
-    of J δε = −r, and M⁻¹ changes only how many iterations that takes, not the correction."""
+    """J δε = −r by GMRES to krylov_tolerance, the preconditioner on the right (so it changes only the iterations).
+    Returns δε and the iteration count."""
     def apply_flat_jacobian(flat_vector):
         vector = flat_vector.reshape(-1, 6)
         return apply_jacobian(vector if apply_preconditioner is None else apply_preconditioner(vector)).reshape(-1)
@@ -136,19 +115,9 @@ def solve_by_gmres(apply_jacobian, residual, apply_preconditioner=None):
 ## ------- The Newton Loop ------- ##
 
 class Solver:
-    """One method along the load path. solve_step(macro_strain, plastic_history) solves one load step; its stress and
-    plastic state have one row per cluster (cell.Clusters). macro_strain is the imposed strain; in the stress-free
-    components (stress_free: the load path's, unless given), where it is zero, the cell's mean strain is the method's
-    to find (SF-1).
-
-    A method (a subclass) supplies
-      evaluate(strain, macro_strain, plastic_history)      an Evaluation of its residual at the given strain,
-      get_newton_correction(current, plastic_history)      the Newton correction there and its Krylov iteration count,
-    and may change where a step starts (start_step), how the residual's size is judged (measure_residual) or when a step
-    counts as diverging (divergence_limit).
-
-    offline_from_cache is the (seconds, peak MB) of offline work the method loaded from the cache instead of doing it:
-    run.py counts it as if it were done now."""
+    """One method along the load path. A subclass supplies evaluate and get_newton_correction, and may change
+    start_step, measure_residual and divergence_limit. offline_from_cache: (seconds, peak MB) of offline work loaded
+    from the cache, which run.py counts as done now."""
     offline_from_cache = (0.0, 0.0)
 
     def __init__(self, clusters, unknown_count, stress_free=None):
@@ -158,36 +127,33 @@ class Solver:
         self.previous_macro_strain = np.zeros(6)
 
     def start_over(self):
-        """Forget the steps solved so far: the next starts from zero strain, as a new solver would."""
+        """Forget the steps solved so far."""
         self.previous_strain = np.zeros_like(self.previous_strain)
         self.previous_macro_strain = np.zeros(6)
 
     def start_step(self, macro_strain, plastic_history):
-        """The step's first strain: the previous step's, shifted by the macro strain increment."""
+        """The previous step's strain plus the macro strain increment."""
         return self.previous_strain + (macro_strain - self.previous_macro_strain)
 
     def get_mean_strain(self, strain, macro_strain):
-        """The cell's mean strain: the imposed one, and in the stress-free components the clusters' own average."""
+        """The imposed strain, and in the stress-free components the clusters' average."""
         return np.where(self.stress_free, self.clusters.average(strain), macro_strain)
 
     def measure_residual(self, residual):
-        """The residual as convergence judges it: the residual itself, unless a method says otherwise."""
+        """The residual as convergence judges it."""
         return residual
 
     def divergence_limit(self):
-        """How far the relative residual may grow before the step counts as diverging (solve_step)."""
+        """How far the relative residual may grow before the step diverges."""
         return config.divergence_limit
 
     def get_relative_residual(self, evaluation, macro_strain):
-        """The measured residual's size relative to the imposed strain, which convergence and the line search judge."""
+        """The measured residual relative to the imposed strain."""
         return get_relative_residual(self.measure_residual(evaluation.residual), macro_strain,
                                      self.clusters.average)
 
     def take_step(self, current, correction, relative_residual, macro_strain, plastic_history):
-        """Backtracking line search: the full Newton step if it lowers the relative residual enough (by the fraction
-        line_search_sufficient_decrease of the step length), otherwise the step shortened by line_search_step_reduction,
-        at most line_search_max_reductions times; the shortest step is taken if none does. Where the full step works,
-        this is plain Newton."""
+        """Backtracking line search: the full Newton step if it lowers the residual enough, else shorter steps."""
         step_length = 1.0
         for _ in range(config.line_search_max_reductions + 1):
             trial = self.evaluate(current.strain + step_length * correction, macro_strain, plastic_history)
@@ -198,11 +164,8 @@ class Solver:
         return trial, trial_relative_residual
 
     def solve_step(self, macro_strain, plastic_history):
-        """Newton until the relative residual is below convergence_tolerance.
-
-        Diverging means exceeding the divergence limit times the larger of 1 and the step's first relative residual: at
-        a zero crossing of a cyclic load path, the first residual legitimately exceeds the imposed strain. Convergence
-        and the line search judge the measured residual; the Newton correction always solves for the residual itself."""
+        """Newton until the relative residual is below convergence_tolerance. Diverging is measured against the larger
+        of 1 and the first residual, which may exceed the imposed strain near a zero crossing."""
         current = self.evaluate(self.start_step(macro_strain, plastic_history), macro_strain, plastic_history)
         relative_residual = first_relative_residual = self.get_relative_residual(current, macro_strain)
         newton_iteration_count = krylov_iteration_count = 0
