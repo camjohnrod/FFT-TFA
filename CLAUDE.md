@@ -208,9 +208,9 @@ be replotted.
 ## Status
 
 Findings, open points and the roadmap live in `notes/research_log.md` only. Two constraints hold for any new feature:
-mixed partitions must stay O(M log M), and memory matters as much as time: FFT-TFA must keep needing less than SCA,
-TFA and Spectral LS, which holds only for clusters local to partitions; weigh new features by how their memory scales,
-in 3D too.
+mixed partitions must stay O(M log M), and memory is a constraint, not the measure: FFT-TFA's must stay linear in the
+partitions and below SCA's and TFA's dense matrices, which holds only for clusters local to partitions (weigh new
+features by how their memory scales, in 3D too). Methods are compared on accuracy against time, memory reported.
 
 Known behaviour, model error rather than bugs: FFT-TFA's far field converges with the degree, not with the partitions
 alone, and partitions should be at most about half an inclusion across (lecture, section 10). Also:
