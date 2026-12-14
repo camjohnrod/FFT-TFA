@@ -1,4 +1,4 @@
-"""FFT-TFA, the method under development (lecture, sections 4–8, equations FT-*).
+"""cFFT, the method under development (lecture, sections 4–8, equations FT-*).
 
 TFA's material model (one eigenstrain per cluster) with the LS interaction of the matrix, C0 = L_m:
   far field   every partition summarized by its polynomial moments up to `degree`, all at once by one FFT (FT-4);
@@ -129,10 +129,10 @@ def get_correction_blocks(clusters, near_Gamma, moments, self_kernels):
     slots = get_partition_slots(clusters)
     slot_count = slots.occupied.shape[1]
 
-    # A batch of partitions at a time, one source slot at a time, to bound memory (fft_tfa_pair_count_elements).
+    # A batch of partitions at a time, one source slot at a time, to bound memory (cfft_pair_count_elements).
     padded_shape = tuple(2 * block_shape)
     padded_size = int(np.prod(padded_shape))
-    batch_size = max(1, config.fft_tfa_pair_count_elements // (slot_count * padded_size))
+    batch_size = max(1, config.cfft_pair_count_elements // (slot_count * padded_size))
     exact = np.empty((partition_count, slot_count, slot_count, 6, 6))
     for start in range(0, partition_count, batch_size):
         batch = slice(start, start + batch_size)
@@ -155,7 +155,7 @@ def get_correction_blocks(clusters, near_Gamma, moments, self_kernels):
 ## ------- Interaction (FT-4, FT-3) ------- ##
 
 class Interaction(NamedTuple):
-    """FFT-TFA's operators on its clusters."""
+    """cFFT's operators on its clusters."""
     clusters: Clusters
     matrix_L: np.ndarray                         # C0
     to_moments: scipy.sparse.csr_matrix          # partitions' moments from the clusters' polarizations
@@ -181,7 +181,7 @@ def get_own_strain_change(clusters, moments, self_kernels, correction_blocks):
     return own - column_mean - weights[:, None, None] * (row_sums - mean_row_sum)
 
 def get_interaction(clusters, degree):
-    """FFT-TFA's operators, each partition summarized up to `degree` (a number, or "full")."""
+    """cFFT's operators, each partition summarized up to `degree` (a number, or "full")."""
     mesh = clusters.mesh
     matrix_L = get_matrix_L()
     element_shape, block = mesh.element_shape, mesh.partition_size
@@ -226,8 +226,8 @@ def get_strain_change(interaction, polarization):
 
 ## ------- Solver (FT-5, FT-6) ------- ##
 
-class FFTTFASolver(Solver):
-    """FFT-TFA: Newton–GMRES on the cluster strains; its residual is already in matrix units (FT-5)."""
+class CFFTSolver(Solver):
+    """cFFT: Newton–GMRES on the cluster strains; its residual is already in matrix units (FT-5)."""
     def __init__(self, clusters, degree):
         super().__init__(clusters, clusters.cluster_count)
         self.interaction = get_interaction(clusters, degree)

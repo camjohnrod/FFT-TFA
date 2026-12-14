@@ -1,4 +1,4 @@
-# FFT-TFA: the theory behind the code
+# cFFT: the theory behind the code
 
 **Goal.** Predict the stress–strain response of an elastoplastic composite with a handful of material states, as TFA
 does, but compute how those states interact with an FFT on a coarse grid instead of with a dense matrix.
@@ -11,7 +11,7 @@ $O(N_{\text{part}})$, whatever the number of material states inside the blocks. 
 a box where it is made. Each section opens by saying what we have so far, what is missing, and what the section does
 about it. Every step says what it does (substitute, rearrange, define, average) and shows the result. The lecture
 assumes small-strain elasticity and knowing what an FFT does. Equations are numbered in order within each family, and
-the code's comments cite them: LS-\* the Lippmann–Schwinger equation, FT-\* FFT-TFA, HS-\* the Hashin–Shtrikman
+the code's comments cite them: LS-\* the Lippmann–Schwinger equation, FT-\* cFFT, HS-\* the Hashin–Shtrikman
 principle (5.1), and in the appendix ML-\* the material law, TFA-\*, SC-\* SCA and SF-\* stress-free directions.
 Every figure is computed by the code (`notes/figures/make_figures.py`). Papers are cited by author and year.
 
@@ -23,16 +23,16 @@ Every figure is computed by the code (`notes/figures/make_figures.py`). Papers a
 | A0 | the polarization is uniform on each element | 3 | $N_{\text{elem}}$ | $N_{\text{elem}}$ | $O(N_{\text{elem}}\log N_{\text{elem}})$: **Spectral LS** |
 | A1, A2 | one eigenstrain per cluster; the inclusion's polarization uniform per cluster | 4 | $N_{\text{clust}}$ | $N_{\text{elem}}$, too many | |
 | A3 | the equation holds on average over each cluster | 5 | $N_{\text{clust}}$ | $N_{\text{clust}}$ | $O(N_{\text{clust}}^2)$, dense: **SCA** with $\mathbf C_0=\mathbf L_M$ |
-| A4 | between partitions, each cluster is seen through its polynomial fit of degree $d$ | 6, 7 | $N_{\text{clust}}$ | $N_{\text{clust}}$ | $O(N_{\text{part}}\log N_{\text{part}})$ + a few blocks per partition: **FFT-TFA** |
+| A4 | between partitions, each cluster is seen through its polynomial fit of degree $d$ | 6, 7 | $N_{\text{clust}}$ | $N_{\text{clust}}$ | $O(N_{\text{part}}\log N_{\text{part}})$ + a few blocks per partition: **cFFT** |
 
 One ingredient is a choice, not an assumption: the matrix as reference medium, $\mathbf C_0=\mathbf L_M$ (section 4;
-the theory behind it in 5.1). A4 becomes exact as the degree is raised, so FFT-TFA converges to the clustered equation
+the theory behind it in 5.1). A4 becomes exact as the degree is raised, so cFFT converges to the clustered equation
 of A0–A3, which is a Galerkin method with a bound and monotone convergence in elasticity (5.1).
 
 **Contents.** 1 The problem · 2 Three grids · 3 The Lippmann–Schwinger equation · 4 One state per cluster · 5 The
-clustered equation · 6 FFT-TFA at degree 0: each other partition by its mean · 7 Beyond the mean: polynomial moments ·
+clustered equation · 6 cFFT at degree 0: each other partition by its mean · 7 Beyond the mean: polynomial moments ·
 8 Solving a load step · 9 The methods side by side · 10 Known limits · Appendix: A the material law, B Spectral LS, C
-TFA, D FFT-TFA's polynomials and tables, E SCA, F stress-free directions, G the equations in the code, H names in the
+TFA, D cFFT's polynomials and tables, E SCA, F stress-free directions, G the equations in the code, H names in the
 code, I symbols
 
 **Where things live.** One letter at three scales: element $\alpha$ lies in cluster $a$, which lies in partition $A$
@@ -99,8 +99,7 @@ FFT, clusters for the material states.
 | **Clusters** $a$ | elements of one phase inside one partition, sharing **one material state**: one strain, stress and plastic strain | accuracy |
 
 A partition holds one cluster per phase, or more, found by k-means on each element's elastic strain concentration
-(`cell.cluster_by_k_means`, as in SCA: Liu–Bessa–Liu 2016, §2.2.1), either in one go or nested, by halving the most
-spread cluster until there are enough (`config.k_means_method`). Each cluster lies inside one partition: that is
+(`cell.cluster_by_k_means`, as in SCA: Liu–Bessa–Liu 2016, §2.2.1). Each cluster lies inside one partition: that is
 what connects the two coarse grids. $v(a)=\lvert a\rvert/\lvert A\rvert$ is cluster $a$'s share of its partition, with
 $\lvert a\rvert$, $\lvert A\rvert$ their numbers of elements.
 
@@ -510,7 +509,7 @@ $$
    citing Davydov).
 
 Three conditions, each visible in the derivation: the exact averaged kernel $\hat{\boldsymbol\Gamma}(a\leftarrow b)$
-(SCA, or FFT-TFA at full degree; at a finite degree A4 perturbs $a$ and the sign is no longer guaranteed, though
+(SCA, or cFFT at full degree; at a finite degree A4 perturbs $a$ and the sign is no longer guaranteed, though
 figure 3 shows A4's error to be small); the comparison is with the element solution *on the same mesh with the same
 kernel*, since $\boldsymbol\Gamma_0$ is the mesh's operator, not the continuum's (a bound against the continuum needs
 the exactly averaged continuum kernel, Brisard–Dormieux 2010, §3.4; Moulinec–Suquet's and Willot's are not it, 2012,
@@ -554,7 +553,7 @@ parts that cancel.
 
 ---
 
-## 6. FFT-TFA at degree 0: each other partition by its mean
+## 6. cFFT at degree 0: each other partition by its mean
 
 **So far.** The clustered equation, exact under A0–A3: one unknown and one equation per cluster.
 
@@ -562,7 +561,7 @@ parts that cancel.
 clusters, so memory and cost per product grow with $N_{\text{clust}}^2$: no better than TFA. And it is not a
 convolution, since the clusters differ from partition to partition, so no FFT applies it.
 
-**This section.** Derives FFT-TFA from start to finish in its simplest form. Partitions are translated copies of one
+**This section.** Derives cFFT from start to finish in its simplest form. Partitions are translated copies of one
 block: if every other partition is seen only through its mean polarization, the interaction between two partitions
 depends only on their offset, and one FFT on the partitions applies it. Each partition's own clusters stay exact.
 Section 7 then sharpens the mean into a polynomial fit; nothing else changes.
@@ -589,7 +588,7 @@ by A4 (figure 2).
 
 ![What one partition sees](figures/split.png)
 
-*Figure 2. Left: FFT-TFA's polarization, its shear component, uniform on each cluster (a fiber on 64² elements, 4²
+*Figure 2. Left: cFFT's polarization, its shear component, uniform on each cluster (a fiber on 64² elements, 4²
 partitions, two matrix clusters per partition's matrix part, under tension and shear
 $\bar\varepsilon_{11}=\bar\gamma_{12}=2$ %). Right: the same as partition A sees it at degree 0: its own clusters
 exactly, every other partition through its mean.*
@@ -711,21 +710,21 @@ weights $v(a)$:
 So subtract the interaction's cell mean from every cluster's: zero in the exact equation, so again a change that
 changes nothing there.
 
-#### Result · FFT-TFA's interaction
+#### Result · cFFT's interaction
 
 $$
 \large
 \boxed{\
 \begin{aligned}
-\boldsymbol\varepsilon(a)&=\bar{\boldsymbol\varepsilon}-\big(\hat{\boldsymbol\Gamma}_{\text{FFT-TFA}}\boldsymbol\tau\big)(a)\\[6pt]
-\big(\hat{\boldsymbol\Gamma}_{\text{FFT-TFA}}\boldsymbol\tau\big)(a)&=\underbrace{\sum_b\hat{\boldsymbol\Gamma}_{\text{far}}(a\leftarrow b)\,\boldsymbol\tau(b)}_{\text{far field, by FFT}}
+\boldsymbol\varepsilon(a)&=\bar{\boldsymbol\varepsilon}-\big(\hat{\boldsymbol\Gamma}_{\text{cFFT}}\boldsymbol\tau\big)(a)\\[6pt]
+\big(\hat{\boldsymbol\Gamma}_{\text{cFFT}}\boldsymbol\tau\big)(a)&=\underbrace{\sum_b\hat{\boldsymbol\Gamma}_{\text{far}}(a\leftarrow b)\,\boldsymbol\tau(b)}_{\text{far field, by FFT}}
 \ +\underbrace{\sum_{b\text{ in }A}\hat{\boldsymbol\Gamma}_{\text{corr}}(a\leftarrow b)\,\big(\boldsymbol\tau(b)-\langle\boldsymbol\tau\rangle\big)}_{\text{corrections, in }a\text{'s partition}}\\[4pt]
 &\qquad-\ \big\langle\,\text{the same two terms}\,\big\rangle
 \end{aligned}\ }
 \tag{FT-3}
 $$
 
-This is FFT-TFA (`fft_tfa_model.get_strain_change`), linear in $\boldsymbol\tau$. One product is one FFT on the
+This is cFFT (`cfft_model.get_strain_change`), linear in $\boldsymbol\tau$. One product is one FFT on the
 partitions, one $6\times6$ block per pair of clusters in a partition, and two means; it stores one $6\times6$ block per
 frequency of the partition lattice and the corrections' blocks. Nothing grows with $N_{\text{clust}}^2$. The tables are
 built once, offline (Appendix D.3).
@@ -756,7 +755,7 @@ Read it at degree 0, the lightest line:
 
 ## 7. Beyond the mean: polynomial moments
 
-**So far.** FFT-TFA's whole equation, FT-3: the far field by one FFT on the partitions, exact corrections inside each
+**So far.** cFFT's whole equation, FT-3: the far field by one FFT on the partitions, exact corrections inside each
 partition, and two means for the patch test and the mean strain. At degree 0 the far field sees each other partition
 through its mean.
 
@@ -765,7 +764,7 @@ not help.
 
 **This section.** Restarts from 6.2, step 1, the one place the mean entered, and replaces it by a polynomial fit: the
 mean, then slopes, then curvatures. Each partition then sends a few moments instead of one mean, and everything after
-6.2 carries over. As the degree rises the fit becomes exact, and FFT-TFA converges to the clustered equation.
+6.2 carries over. As the degree rises the fit becomes exact, and cFFT converges to the clustered equation.
 
 ### 7.1 From the mean to a polynomial fit
 
@@ -844,7 +843,7 @@ m_i(b)=\sum_{\beta\text{ in }b}\psi_i(\beta)\ }
 $$
 
 $m_i(b)$, the **cluster's moment**, is the coefficient of its indicator's fit, $\Pi_d\chi_b=\sum_im_i(b)\,\psi_i$:
-fixed by the geometry, computed once (`fft_tfa_model.get_cluster_moments`). At degree 0,
+fixed by the geometry, computed once (`cfft_model.get_cluster_moments`). At degree 0,
 $m_1(b)=v(b)\sqrt{\lvert A\rvert}$ and $\boldsymbol\tau_1(B)=\sqrt{\lvert A\rvert}\,\langle\boldsymbol\tau\rangle_B$:
 the mean, scaled. In the example, $m_1=1$, $m_2=-4/\sqrt{20}$, $m_3=0$, $m_4=2/\sqrt{20}$.
 
@@ -900,7 +899,7 @@ $$
 \sum_b\hat{\boldsymbol\Gamma}_{\text{far}}(a\leftarrow b)\,\boldsymbol\tau(b)=\sum_j\frac{m_j(a)}{\lvert a\rvert}\ \sum_B\sum_i\mathbf K_{ji}(A-B)\,\boldsymbol\tau_i(B)
 $$
 
-The same three stages as at degree 0 (`fft_tfa_model.get_strain_change`), with more numbers per partition:
+The same three stages as at degree 0 (`cfft_model.get_strain_change`), with more numbers per partition:
 
 | Stage | Degree 0 (6.2) | Degree $d$ |
 |---|---|---|
@@ -935,7 +934,7 @@ In between, figure 3: one partition apart, the far field's error falls from 8 % 
 
 ## 8. Solving a load step
 
-**So far.** FFT-TFA's equation, FT-3 with FT-1: one strain per cluster, and an interaction that costs one FFT on the
+**So far.** cFFT's equation, FT-3 with FT-1: one strain per cluster, and an interaction that costs one FFT on the
 partitions.
 
 **Missing.** A way to solve it. $\boldsymbol\tau$ depends on $\boldsymbol\varepsilon$ through the material law, so the
@@ -950,7 +949,7 @@ Move everything in FT-3 to one side:
 
 $$
 \large
-\mathbf r(\boldsymbol\varepsilon)=\boldsymbol\varepsilon-\bar{\boldsymbol\varepsilon}+\hat{\boldsymbol\Gamma}_{\text{FFT-TFA}}\,\boldsymbol\tau(\boldsymbol\varepsilon)
+\mathbf r(\boldsymbol\varepsilon)=\boldsymbol\varepsilon-\bar{\boldsymbol\varepsilon}+\hat{\boldsymbol\Gamma}_{\text{cFFT}}\,\boldsymbol\tau(\boldsymbol\varepsilon)
 \tag{FT-5}
 $$
 
@@ -968,18 +967,18 @@ $$
 \frac{d\boldsymbol\tau(a)}{d\boldsymbol\varepsilon(a)}=\mathbf L_T(a)-\mathbf L_M
 $$
 
-$\hat{\boldsymbol\Gamma}_{\text{FFT-TFA}}$ is linear, so to first order
+$\hat{\boldsymbol\Gamma}_{\text{cFFT}}$ is linear, so to first order
 
 $$
 \large
-\mathbf r(\boldsymbol\varepsilon+\delta\boldsymbol\varepsilon)\approx\mathbf r(\boldsymbol\varepsilon)+\delta\boldsymbol\varepsilon+\hat{\boldsymbol\Gamma}_{\text{FFT-TFA}}\,(\mathbf L_T-\mathbf L_M)\,\delta\boldsymbol\varepsilon
+\mathbf r(\boldsymbol\varepsilon+\delta\boldsymbol\varepsilon)\approx\mathbf r(\boldsymbol\varepsilon)+\delta\boldsymbol\varepsilon+\hat{\boldsymbol\Gamma}_{\text{cFFT}}\,(\mathbf L_T-\mathbf L_M)\,\delta\boldsymbol\varepsilon
 $$
 
 #### Step 3 · Set the linearized residual to zero
 
 $$
 \large
-\delta\boldsymbol\varepsilon+\hat{\boldsymbol\Gamma}_{\text{FFT-TFA}}\,(\mathbf L_T-\mathbf L_M)\,\delta\boldsymbol\varepsilon=-\mathbf r
+\delta\boldsymbol\varepsilon+\hat{\boldsymbol\Gamma}_{\text{cFFT}}\,(\mathbf L_T-\mathbf L_M)\,\delta\boldsymbol\varepsilon=-\mathbf r
 \tag{FT-6}
 $$
 
@@ -1001,14 +1000,14 @@ already the "matrix units" measure that Spectral LS has to compute (LS-10, Appen
 
 ## 9. The methods side by side
 
-**So far.** FFT-TFA, built from A0–A4, and solved like the other methods.
+**So far.** cFFT, built from A0–A4, and solved like the other methods.
 
 **This section.** Places it among the methods the code compares and the literature, by the assumptions each makes and
-what each costs, and splits FFT-TFA's error by assumption.
+what each costs, and splits cFFT's error by assumption.
 
 | | A0 elements | A1 one state per cluster | A2 inclusion polarization uniform | A3 average per cluster | A4 far field by polynomials |
 |---|---|---|---|---|---|
-| **FFT-TFA** | ✓ | ✓ | ✓ | ✓ | ✓, exact at full degree |
+| **cFFT** | ✓ | ✓ | ✓ | ✓ | ✓, exact at full degree |
 | **SCA** | ✓ | ✓ | ✓, and in the matrix too unless $\mathbf C_0=\mathbf L_M$ | ✓ | |
 | **Spectral LS** | ✓ | | | | |
 | **TFA** | finite elements instead | ✓ | | | |
@@ -1017,17 +1016,17 @@ TFA averages over the clusters too, but after solving at every point (Appendix C
 
 | | Material states | Interaction | Stored | Cost per product |
 |-------|------|---------|---------|------------|
-| **FFT-TFA** | clusters inside partitions | moments by FFT on the partitions, exact inside each partition | moment kernels on the partitions, blocks inside each partition | $O(N_{\text{poly}}N_{\text{part}}\log N_{\text{part}})$ + $O(N_{\text{poly}}^2N_{\text{part}})$ + blocks |
+| **cFFT** | clusters inside partitions | moments by FFT on the partitions, exact inside each partition | moment kernels on the partitions, blocks inside each partition | $O(N_{\text{poly}}N_{\text{part}}\log N_{\text{part}})$ + $O(N_{\text{poly}}^2N_{\text{part}})$ + blocks |
 | **SCA** | clusters over the whole cell | the clustered equation, every pair | dense, $(6N_{\text{clust}})^2$ | $O(N_{\text{clust}}^2)$ |
 | **Spectral LS** | elements | FFT on the elements | kernel and fields on the elements | $O(N_{\text{elem}}\log N_{\text{elem}})$ |
 | **TFA** | clusters inside partitions | exact FE influence functions | dense, $(6N_{\text{clust}})^2$ | $O(N_{\text{clust}}^2)$ |
 
-**Where FFT-TFA's error comes from,** assumption by assumption, each part measurable with the code:
+**Where cFFT's error comes from,** assumption by assumption, each part measurable with the code:
 
 1. **A1,** one eigenstrain per cluster: shared with TFA (TFA against the reference);
-2. **A2–A3,** the inclusion's polarization uniform per cluster and the equation averaged (FFT-TFA at full degree
+2. **A2–A3,** the inclusion's polarization uniform per cluster and the equation averaged (cFFT at full degree
    against TFA);
-3. **A4,** the far field's polynomial fit (FFT-TFA against itself at full degree);
+3. **A4,** the far field's polynomial fit (cFFT against itself at full degree);
 4. **A0 against finite elements:** the element kernel against TFA's elements (with Willot's kernel, one Gauss point
    against eight);
 5. **The image:** the clustered mesh's own element solution against a finer one. It is no part of the model, but a
@@ -1041,7 +1040,7 @@ TFA averages over the clusters too, but after solving at every point (Appendix C
 - **SCA (Liu–Bessa–Liu 2016; Appendix E):** the clustered equation, with $\hat{\boldsymbol\Gamma}(a\leftarrow b)$
   built as a dense matrix on the fine grid (their eq. 27). With $\mathbf C_0=\mathbf L_M$ their results converge
   more slowly in the clusters than with a reference medium refitted to the macroscopic response at every increment
-  (§3.1–3.2, Figs. 4–5), which is their self-consistent scheme. FFT-TFA keeps $\mathbf L_M$ fixed, which makes the
+  (§3.1–3.2, Figs. 4–5), which is their self-consistent scheme. cFFT keeps $\mathbf L_M$ fixed, which makes the
   matrix's polarization exact (section 4) and leaves one kernel, built once.
 - **Schneider (2019):** the clustered equation is the Galerkin discretization of the Hashin–Shtrikman functional on
   cluster-uniform polarizations, internal variables included (§2.2, §4; section 5.1). For a fixed $\mathbf C_0$ and
@@ -1050,9 +1049,9 @@ TFA averages over the clusters too, but after solving at every point (Appendix C
   with 32 + 32 clusters was still 22.9 % off,
   an error already present in elasticity (§5.3); he sees SCA's use at low contrast or low filler fraction (§6).
 - **Brisard–Dormieux (2010, 2012):** the same regular cells, in linear elasticity, with a polarization constant on each
-  cell, used both to approximate the polarization and to test the equation (2012, §4.1–4.2): FFT-TFA's far field at
+  cell, used both to approximate the polarization and to test the equation (2012, §4.1–4.2): cFFT's far field at
   degree 0. Their variational reading, a bound on the energy with a one-sided $\mathbf C_0$ and monotone convergence
-  on nested grids (2010, §3–4), is what 5.1 carries to clusters, at the level of the mesh. FFT-TFA adds polynomials
+  on nested grids (2010, §3–4), is what 5.1 carries to clusters, at the level of the mesh. cFFT adds polynomials
   up to a degree, and clusters inside the cells with the exact interaction among a cell's own clusters.
 - **Zhang et al. (2019, §2.3):** cluster interactions on a uniform coarse grid too, by cell-to-cell integrals with the
   cross terms inside a cell set to zero, assembled into a dense matrix, with neither FFT nor corrections.
@@ -1117,7 +1116,7 @@ $$
 \boldsymbol\mu=\boldsymbol\mu(\boldsymbol\varepsilon;\mathbf z_n),\qquad\boldsymbol\sigma=\mathbf L\,(\boldsymbol\varepsilon-\boldsymbol\mu)
 $$
 
-The semicolon says that the history is held fixed. FFT-TFA and TFA update each cluster at its average strain (A1,
+The semicolon says that the history is held fixed. cFFT and TFA update each cluster at its average strain (A1,
 section 4): a model choice, since the update of an average need not equal the average of the updates.
 
 **The radial return** (`material.radial_return`). With $G$ the shear modulus, $\sigma_y$ the initial yield stress,
@@ -1271,8 +1270,8 @@ Newton iteration to the next until CG stalls.
 #### B.3 A stopping test that does not depend on the reference medium
 
 1. **What Newton checks.** A step stops when the relative residual is below `convergence_tolerance`. That is fair
-   across methods only if $\lVert\mathbf R\rVert$ measures the same thing for each. For TFA and FFT-TFA it does: their
-   residuals are plain strain errors, and FFT-TFA's reference medium is the matrix.
+   across methods only if $\lVert\mathbf R\rVert$ measures the same thing for each. For TFA and cFFT it does: their
+   residuals are plain strain errors, and cFFT's reference medium is the matrix.
 2. **Spectral LS's residual depends on $\mathbf C_0$.** B.2 gave $\mathbf R=\mathbf Q\,\mathbf C_0^{-1}\mathbf s$: the
    unbalanced stress, read through $\mathbf C_0$. The default $\mathbf C_0$, the midpoint of the phases, is much stiffer
    than the matrix, so the same unbalanced stress reads as a much smaller residual than with $\mathbf C_0=\mathbf L_M$.
@@ -1294,7 +1293,7 @@ Newton iteration to the next until CG stalls.
 4. **Why it works.** Take $\mathbf C_0=c\,\mathbf L_M$. $\hat{\mathbf P}_0$ does not depend on $c$ and acts as the
    identity on the range of $\mathbf Q$, so $\mathbf M_M$ acts there as $1/c$, while $\mathbf R$ carries a factor
    $1/c$: they cancel, and $\tilde{\mathbf R}$ does not depend on $c$. With $\mathbf C_0=\mathbf L_M$, $\mathbf M_M$ is
-   the identity and $\tilde{\mathbf R}=\mathbf R$, FFT-TFA's test.
+   the identity and $\tilde{\mathbf R}=\mathbf R$, cFFT's test.
 
 It costs one more convolution per residual and one more stored kernel. `C0` in `config.spectral_ls` picks the
 midpoint or the matrix; both stop equally accurately.
@@ -1414,12 +1413,12 @@ $$
 $$
 
 GMRES solves it with this product, never forming $\mathbf J$; $\mathbf H_\mu$ is zero outside the yielding clusters, so
-each product reads only their columns of $\mathbf P$. It is preconditioned as FFT-TFA's and SCA's are, by each cluster's
+each product reads only their columns of $\mathbf P$. It is preconditioned as cFFT's and SCA's are, by each cluster's
 own block $\mathbf I-\mathbf P_{aa}\mathbf H_\mu(a)$ inverted (block-Jacobi). Each step starts from the exact elastic predictor
 $\mathbf E\bar{\boldsymbol\varepsilon}+\mathbf P\boldsymbol\mu_n$, the strain if no cluster yields further, and every
 evaluation sets each elastic cluster's strain so that its residual is zero (`TFASolver.evaluate`).
 
-### D. FFT-TFA's polynomials and tables (`fft_tfa_model.py`)
+### D. cFFT's polynomials and tables (`cfft_model.py`)
 
 #### D.1 Building the polynomials
 
@@ -1472,7 +1471,7 @@ $N_{\text{poly}}\times N_{\text{poly}}$ solve per partition); adding polynomials
 was; and the error of the best fit, $\lVert f\rVert_B^2-\sum_if_i(B)^2$, can only fall as polynomials are added. In the
 example of 7.1 the squared errors of $\Pi_0\chi_b$, $\Pi_1\chi_b$, $\Pi_3\chi_b$ are $2-1=1$, $2-1-0.8=0.2$ and 0.
 
-#### D.3 The tables, offline (`fft_tfa_model.get_interaction`, once)
+#### D.3 The tables, offline (`cfft_model.get_interaction`, once)
 
 Both tables are sums of the element kernel, which depends only on the offset between two elements. For $\alpha$ in $A$
 and $\beta$ in $B$ that offset is $k\mathbf D+\boldsymbol\delta$: $\mathbf D=A-B$ in partitions, and
@@ -1511,13 +1510,13 @@ GMRES on FT-6 is preconditioned by the left-hand side's $6\times6$ block from ea
 
 $$
 \large
-\mathbf I+\hat{\boldsymbol\Gamma}_{\text{FFT-TFA}}(a\leftarrow a)\,\big(\mathbf L_T(a)-\mathbf L_M\big)
+\mathbf I+\hat{\boldsymbol\Gamma}_{\text{cFFT}}(a\leftarrow a)\,\big(\mathbf L_T(a)-\mathbf L_M\big)
 \tag{FT-7}
 $$
 
-Inverting these blocks (block-Jacobi) cuts GMRES's iterations. $\hat{\boldsymbol\Gamma}_{\text{FFT-TFA}}(a\leftarrow a)$
+Inverting these blocks (block-Jacobi) cuts GMRES's iterations. $\hat{\boldsymbol\Gamma}_{\text{cFFT}}(a\leftarrow a)$
 is each cluster's effect on itself: the far field's self-term, the cluster's own correction, less what the two cell
-means of FT-3 take back. They are built once (`fft_tfa_model.get_own_strain_change`).
+means of FT-3 take back. They are built once (`cfft_model.get_own_strain_change`).
 
 #### D.5 Memory
 
@@ -1545,7 +1544,7 @@ $$
 
 with $\mathbf D$ holding $\hat{\boldsymbol\Gamma}(a\leftarrow b)$ for every pair of clusters (E.2). For a fixed
 $\mathbf C_0$ this is section 5's clustered equation less its residual at step $n$, which that step drove below the
-tolerance. So with $\mathbf C_0=\mathbf L_M$, SCA is FFT-TFA on one partition, at any degree since there is no other
+tolerance. So with $\mathbf C_0=\mathbf L_M$, SCA is cFFT on one partition, at any degree since there is no other
 partition to summarize (`check.py` checks that both interactions equal the element operator averaged). The increments
 matter when $\mathbf C_0$ changes from step to step (E.3): the new $\mathbf C_0$ then acts on the step's increment only.
 
@@ -1565,7 +1564,7 @@ $$
 That is $37$ FFTs of the element grid per cluster offline (one forward, 36 back, done one polarization component, six
 of them, at a time, so the strain field held is 6 numbers per element, not 36), and $(6N_{\text{clust}})^2$ numbers
 stored. $\hat{\boldsymbol\Gamma}_0$ is zero at frequency zero, so every column of $\mathbf D$ averages to zero over the
-cell and the mean strain stays the imposed one: what FT-3 does for FFT-TFA comes free.
+cell and the mean strain stays the imposed one: what FT-3 does for cFFT comes free.
 
 #### E.3 The reference medium
 
@@ -1573,7 +1572,7 @@ Unlike Spectral LS's, the clustered equation's solution depends on $\mathbf C_0$
 2019, §2.2: averaged over clusters, $\boldsymbol\Gamma_0\mathbf C_0$ is no longer a projection). The setting `C0`
 chooses:
 
-- **`"matrix"`:** $\mathbf C_0=\mathbf L_M$, fixed, as in FFT-TFA.
+- **`"matrix"`:** $\mathbf C_0=\mathbf L_M$, fixed, as in cFFT.
 - **`"self-consistent"`:** $\mathbf C_0$ isotropic, with Lamé constants $(\lambda_0,\mu_0)$ fitted to the step's
   macroscopic increments in least squares (Liu–Bessa–Liu, §2.3.2, eqs. 41–44):
 
@@ -1643,7 +1642,7 @@ $$
 so the mean strain is the imposed one plus a part $\mathbf f$ that lives in $F$ only and is the cell's to find:
 $\mathbf e=\bar{\boldsymbol\varepsilon}+\mathbf f$.
 
-#### F.2 The LS methods: FFT-TFA and SCA
+#### F.2 The LS methods: cFFT and SCA
 
 **Step 1 · The mean stress, from the polarization.** By its definition (section 3, step 1),
 $\boldsymbol\sigma=\mathbf C_0\boldsymbol\varepsilon+\boldsymbol\tau$. Average over the cell:
@@ -1756,12 +1755,12 @@ in the eigenstrains as $\mathbf P\boldsymbol\mu$ is, so TFA-3 and TFA-5 gain it 
 | LS-7, LS-8, LS-9, LS-10: Spectral LS | `ls_model.SpectralLSSolver`, `get_matrix_units_operator` |
 | TFA-2, TFA-1: TFA's $\mathbf E$ and $\mathbf P$ | `tfa_model.compute_E_and_P` |
 | TFA-3, TFA-4, TFA-5: TFA's Newton | `tfa_model.TFASolver` |
-| Polynomials $\psi_i$, cluster moments $m_i(a)$ | `fft_tfa_model.get_polynomial_basis`, `get_cluster_moments` |
-| FT-1, FT-5: polarization, residual | `fft_tfa_model.FFTTFASolver.evaluate` |
-| FT-4: moment kernels, far field | `fft_tfa_model.get_moment_kernels`, `get_strain_change` |
-| FT-2: corrections | `fft_tfa_model.get_correction_blocks` |
-| FT-3: interaction | `fft_tfa_model.get_strain_change`, built by `get_interaction` |
-| FT-6, FT-7: Newton system, preconditioner | `fft_tfa_model.FFTTFASolver.get_newton_correction`, `get_own_strain_change` |
+| Polynomials $\psi_i$, cluster moments $m_i(a)$ | `cfft_model.get_polynomial_basis`, `get_cluster_moments` |
+| FT-1, FT-5: polarization, residual | `cfft_model.CFFTSolver.evaluate` |
+| FT-4: moment kernels, far field | `cfft_model.get_moment_kernels`, `get_strain_change` |
+| FT-2: corrections | `cfft_model.get_correction_blocks` |
+| FT-3: interaction | `cfft_model.get_strain_change`, built by `get_interaction` |
+| FT-6, FT-7: Newton system, preconditioner | `cfft_model.CFFTSolver.get_newton_correction`, `get_own_strain_change` |
 | SC-1, SC-3, SC-4: SCA's residual, reference stiffness, Newton | `sca_model.SCASolver`, `fit_reference` |
 | SC-2: SCA's interaction $\mathbf D$ | `sca_model.get_interaction` |
 | SF-1 to SF-3: stress-free components, free compliance, free strain | `newton.get_stress_free_components`, `get_free_compliance`, `get_free_strain` |
@@ -1782,7 +1781,7 @@ in the eigenstrains as $\mathbf P\boldsymbol\mu$ is, so TFA-3 and TFA-5 gain it 
 | $m_i(a)$; $\boldsymbol\tau_i(B)$ | `moments`; `partition_moments` |
 | $\mathbf K_{ji}(\mathbf D)$ | `kernels`; in Fourier space `moment_kernels` |
 | $\hat{\boldsymbol\Gamma}_{\text{corr}}(a\leftarrow b)$ | `correction_blocks` |
-| $\hat{\boldsymbol\Gamma}_{\text{FFT-TFA}}$, its own blocks | `get_strain_change`, `own_strain_change` |
+| $\hat{\boldsymbol\Gamma}_{\text{cFFT}}$, its own blocks | `get_strain_change`, `own_strain_change` |
 | SCA's $\mathbf D$; the Lamé constants $(\lambda_0,\mu_0)$ of its $\mathbf C_0$ | `D`; `lame_lambda`, `mu` |
 | $F$; $\mathbf S_F$; $\mathbf f$ | `stress_free`; `free_compliance`; `free_strain` |
 
@@ -1800,7 +1799,7 @@ A capital subscript is a name, not an index: $M$ matrix, $I$ inclusion, $T$ tang
 | $\mathbf C_0,\ \mathbf L_T$ | stiffness of the reference medium; tangent stiffness $d\boldsymbol\sigma/d\boldsymbol\varepsilon$ |
 | $\boldsymbol\Gamma_0(\alpha\leftarrow\beta)$ | element kernel: strain at element $\alpha$ per unit polarization on element $\beta$ (section 3) |
 | $\hat{\boldsymbol\Gamma}(a\leftarrow b)$ | averaged kernel between any two groups of elements (section 5): clusters, partitions, or one of each |
-| $\hat{\boldsymbol\Gamma}_{\text{far}},\ \hat{\boldsymbol\Gamma}_{\text{corr}},\ \hat{\boldsymbol\Gamma}_{\text{FFT-TFA}}$ | far field (FT-3), corrections (FT-4), FFT-TFA's interaction (FT-2) |
+| $\hat{\boldsymbol\Gamma}_{\text{far}},\ \hat{\boldsymbol\Gamma}_{\text{corr}},\ \hat{\boldsymbol\Gamma}_{\text{cFFT}}$ | far field (FT-3), corrections (FT-4), cFFT's interaction (FT-2) |
 | $\mathbf D$; $\mathbf I$ | SCA's interaction, $\hat{\boldsymbol\Gamma}(a\leftarrow b)$ for every pair of clusters (SC-2); the identity tensor |
 | $\chi_a(\alpha)$ | indicator of cluster $a$: 1 if element $\alpha$ lies in $a$, else 0 |
 | $\langle\mathbf u,\mathbf v\rangle$; $a(\boldsymbol\tau,\boldsymbol\omega)$; $W(\boldsymbol\tau)$ | inner product of element fields; the Hashin–Shtrikman form and functional (HS-1, HS-2) |

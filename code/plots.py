@@ -8,6 +8,7 @@ import matplotlib.pyplot as plt
 import matplotlib.ticker
 import matplotlib.colors
 import matplotlib.lines
+import matplotlib.patches
 import matplotlib.transforms
 
 ## ------- Shared Style ------- ##
@@ -19,7 +20,7 @@ figure_style = {'font.family': 'serif', 'font.serif': ['cmr10'], 'mathtext.fonts
 # Okabe–Ito colours (colour-blind safe) and dashes; the reference solid black underneath, TFA thin on top.
 method_styles = {
     "Reference":   {'color': 'black', 'linestyle': '-', 'zorder': 0},
-    "FFT-TFA":     {'color': '#009E73', 'linestyle': (0, (6, 2, 1.5, 2)), 'zorder': 2},
+    "cFFT":        {'color': '#009E73', 'linestyle': (0, (6, 2, 1.5, 2)), 'zorder': 2},
     "SCA":         {'color': '#D55E00', 'linestyle': (0, (6, 1.5, 1.5, 1.5, 1.5, 1.5)), 'zorder': 2.5},
     "Spectral LS": {'color': '#0072B2', 'linestyle': (0, (1, 1.6)), 'dash_capstyle': 'round', 'zorder': 3},
     "TFA":         {'color': '#CC79A7', 'linestyle': (0, (5, 3)), 'linewidth': 1.4, 'zorder': 4},
@@ -252,6 +253,16 @@ boundary_styles = {
     "partition": {'label': "partition: FFT cell", 'color': 'black', 'linewidth': 1.2},
 }
 frame_style = {'color': '0.1', 'linewidth': 0.8}
+phase_colors = ['0.92', '0.62']                                    # matrix, inclusion
+section_outline_style = {'edgecolor': '0.2', 'linewidth': 0.5}    # the inclusion's outline on the exact section
+
+class Section(NamedTuple):
+    """The inclusion's exact cut at mid-thickness (cell.get_section_shapes): circles (x, y, radius) and bands
+    (x from, x to), in fractions of the side."""
+    title: str
+    settings: str
+    circles: np.ndarray
+    bands: np.ndarray
 
 def get_runs(rows, columns):
     """Edges (row, column), sorted, merged into straight runs: (row, first, stop)."""
@@ -282,19 +293,43 @@ def get_cluster_image(cluster_ids, element_phase):
                                                                    % len(inclusion_cluster_greys), None]
     return colors[cluster_ids]
 
-def plot_cross_section(cell_maps, plot_path):
-    """One panel per entry, phases or clusters with boundaries on top, one legend below."""
+def draw_section(axis, section):
+    """The exact section: the inclusion's circles and bands on the matrix, cut off at the frame."""
+    frame = matplotlib.patches.Rectangle((0, 0), 1, 1, facecolor=phase_colors[0], edgecolor='none')
+    axis.add_patch(frame)
+    inclusion_style = {'facecolor': phase_colors[1], **section_outline_style}
+    patches = ([matplotlib.patches.Circle((x, y), radius, **inclusion_style) for x, y, radius in section.circles]
+               + [matplotlib.patches.Rectangle((start, 0), stop - start, 1, **inclusion_style)
+                  for start, stop in section.bands])
+    for patch in patches:
+        axis.add_patch(patch)
+        patch.set_clip_path(frame)
+    axis.set_xlim(0, 1)
+    axis.set_ylim(0, 1)
+    axis.set_aspect('equal')
+
+def plot_cross_section(cell_maps, plot_path, section=None):
+    """The exact section first, if given, then one panel per entry, phases or clusters with boundaries on top; one
+    legend below."""
     used_kinds = [kind for kind in boundary_styles if any(kind in cell_map.boundaries for cell_map in cell_maps)]
-    legend_columns = len(used_kinds) if len(cell_maps) > 1 else 1
+    panels = ([section] if section is not None else []) + list(cell_maps)
+    legend_columns = len(used_kinds) if len(panels) > 1 else 1
     legend_rows = -(-len(used_kinds) // legend_columns)
     figure_height = cross_section_panel_size + 0.6 + cross_section_legend_row_height * legend_rows
     with plt.rc_context(cross_section_style):
-        figure, axes = plt.subplots(1, len(cell_maps), squeeze=False, layout='constrained',
-                                    figsize=(cross_section_panel_size * len(cell_maps), figure_height))
-        for axis, cell_map in zip(axes[0], cell_maps):
+        figure, axes = plt.subplots(1, len(panels), squeeze=False, layout='constrained',
+                                    figsize=(cross_section_panel_size * len(panels), figure_height))
+        for axis, panel in zip(axes[0], panels):
+            axis.set_title(f"{get_display_label(panel.title)}\n{panel.settings}")
+            axis.set_axis_off()
+            axis.set_anchor('S')
+            axis.plot([0, 1, 1, 0, 0], [0, 0, 1, 1, 0], zorder=3, **frame_style)
+        if section is not None:
+            draw_section(axes[0, 0], section)
+        for axis, cell_map in zip(axes[0, len(panels) - len(cell_maps):], cell_maps):
             phase = cell_map.element_phase
             if cell_map.fill_cluster_ids is None:
-                axis.imshow(phase, cmap=matplotlib.colors.ListedColormap(['0.92', '0.62']), vmin=0,
+                axis.imshow(phase, cmap=matplotlib.colors.ListedColormap(phase_colors), vmin=0,
                             vmax=1, origin='lower', extent=(0, 1, 0, 1))
             else:
                 axis.imshow(get_cluster_image(cell_map.fill_cluster_ids, phase), origin='lower',
@@ -302,10 +337,6 @@ def plot_cross_section(cell_maps, plot_path):
             for kind in boundary_styles:
                 if kind in cell_map.boundaries:
                     draw_boundaries(axis, cell_map.boundaries[kind], boundary_styles[kind])
-            axis.plot([0, 1, 1, 0, 0], [0, 0, 1, 1, 0], **frame_style)
-            axis.set_title(f"{get_display_label(cell_map.title)}\n{cell_map.settings}")
-            axis.set_axis_off()
-            axis.set_anchor('S')
         handles = [matplotlib.lines.Line2D([], [], **boundary_styles[kind]) for kind in used_kinds]
         figure.legend(handles=handles, loc='outside lower center', ncols=legend_columns, frameon=False,
                       handlelength=3)

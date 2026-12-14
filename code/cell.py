@@ -1,7 +1,7 @@
 """The periodic cell and its three grids, fine to coarse:
 
   elements    a regular mesh over the cell, each matrix or inclusion (its phase);
-  partitions  blocks of k × k × k elements (k × k columns for shapes constant along z), the cells of FFT-TFA's FFT;
+  partitions  blocks of k × k × k elements (k × k columns for shapes constant along z), the cells of cFFT's FFT;
   clusters    elements of one phase in one partition sharing one material state.
 
 Also: the materials, k-means, peak memory and the cache (E and P, the reference).
@@ -80,8 +80,8 @@ def get_random_centres():
                      "push_passes.")
 
 def is_inside_inclusion(centres):
-    """Whether each (x, y, z) point lies in the inclusion. A new shape goes here, in config.check_geometry and
-    get_geometry_parameters."""
+    """Whether each (x, y, z) point lies in the inclusion. A new shape goes here, in config.check_geometry,
+    get_geometry_parameters and get_section_shapes."""
     geometry = get_geometry()
     if geometry["shape"] in random_shape_dimensions:
         # Each point's distance to its nearest inclusion centre, across the periodic cell.
@@ -97,6 +97,34 @@ def is_inside_inclusion(centres):
     if geometry["shape"] == "fiber":
         return np.sum(offsets_from_centre[:, :2]**2, axis=1) < geometry["radius"]**2
     raise ValueError(f"Unknown shape {geometry['shape']!r}")
+
+def get_section_shapes():
+    """The inclusion's exact cut at mid-thickness, in fractions of the side: circles (x, y, radius) and bands across
+    the section (x from, x to), with every periodic image that reaches into the cell."""
+    geometry = get_geometry()
+    circles, bands = np.empty((0, 3)), np.empty((0, 2))
+    if geometry["shape"] == "laminate":
+        bands = np.array([[0.5, 0.5]]) + np.array([-0.5, 0.5]) * geometry["thickness"] / config.cell_side
+    elif geometry["shape"] == "laminate_z":
+        bands = np.array([[0.0, 1.0]])        # the centred layer holds the whole mid-plane
+    elif geometry["shape"] in ("fiber", "sphere"):
+        circles = np.array([[0.5, 0.5, geometry["radius"] / config.cell_side]])
+    else:
+        centres = get_random_centres() / config.cell_side
+        radius = get_random_radius() / config.cell_side
+        if random_shape_dimensions[geometry["shape"]] == 2:
+            radii = np.full(len(centres), radius)
+        else:
+            # A sphere cuts the mid-plane in a circle when its nearest periodic image lies less than its radius away.
+            heights = get_periodic_offsets(centres[:, 2] * config.cell_side, config.cell_side / 2) / config.cell_side
+            is_cut = np.abs(heights) < radius
+            centres, radii = centres[is_cut], np.sqrt(radius**2 - heights[is_cut]**2)
+        shifts = np.array([(x, y) for x in (-1, 0, 1) for y in (-1, 0, 1)])
+        images = centres[None, :, :2] + shifts[:, None, :]
+        radii = np.broadcast_to(radii, images.shape[:2])
+        reaches_cell = np.all((images > -radii[..., None]) & (images < 1 + radii[..., None]), axis=2)
+        circles = np.column_stack([images[reaches_cell], radii[reaches_cell]])
+    return circles, bands
 
 ## ------- Mesh ------- ##
 
@@ -168,7 +196,7 @@ def get_phase_properties(name):
     return config.all_materials[config.materials][name]
 
 def get_matrix_L():
-    """L_m, FFT-TFA's reference medium."""
+    """L_m, cFFT's reference medium."""
     return get_L(get_phase_properties("matrix")["E"], get_phase_properties("matrix")["poisson"])
 
 def get_inclusion_L():

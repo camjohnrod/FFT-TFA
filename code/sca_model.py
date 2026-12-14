@@ -2,7 +2,7 @@
 
 The clustered LS equation solved exactly, on k-means clusters over the whole cell, through a dense interaction D
 (SC-2), in increments from the last step (SC-1), by Newton–GMRES. Its C0 changes its answer:
-  "matrix"           C0 = L_m: FFT-TFA's equation on one partition;
+  "matrix"           C0 = L_m: cFFT's equation on one partition;
   "self-consistent"  isotropic, (λ, μ) refitted every step until they settle (their Box II); Γ0 is a sum of fixed
                      kernels times functions of (λ, μ) (their eq. 25), so D is reassembled from fixed parts.
 """
@@ -158,7 +158,7 @@ class SCASolver(Solver):
         return Evaluation(strain, plastic_state, stress, residual)
 
     def get_newton_correction(self, current, plastic_history):
-        """SC-4: J v = v + D (T v), T = L_t − C0, by GMRES with block-Jacobi, as FFT-TFA's FT-6 and FT-7."""
+        """SC-4: J v = v + D (T v), T = L_t − C0, by GMRES with block-Jacobi, as cFFT's FT-6 and FT-7."""
         clusters, free_compliance = self.clusters, self.free_compliance
         T = get_algorithmic_stiffness(current.strain, clusters.materials, plastic_history) - self.C0
 

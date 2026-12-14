@@ -1,4 +1,4 @@
-# The figures of notes/fft_tfa_lecture.md, computed with the code itself: python notes/figures/make_figures.py
+# The figures of notes/cfft_lecture.md, computed with the code itself: python notes/figures/make_figures.py
 # (under a minute). Inputs are pinned here in memory, as check.py does: glass/PA, a centred fiber, check.py's solver
 # settings; config.py, the cache and code/output are not touched.
 
@@ -17,7 +17,7 @@ import matplotlib.patches
 
 import cell
 import check
-import fft_tfa_model
+import cfft_model
 import ls_model
 import plots
 import run
@@ -70,13 +70,13 @@ def draw_grids():
         figure.savefig(folder / "grids.png")
     plt.close(figure)
 
-## ------- Figures 2 and 4: FFT-TFA's polarization, and its polynomial fits ------- ##
+## ------- Figures 2 and 4: cFFT's polarization, and its polynomial fits ------- ##
 
 def get_shear_polarization():
-    """FFT-TFA's polarization τ12 on every cluster at the end of the load: 64² elements, 4² partitions, two matrix
+    """cFFT's polarization τ12 on every cluster at the end of the load: 64² elements, 4² partitions, two matrix
     clusters per partition's matrix part, solved at degree 1."""
     mesh, clusters = get_clusters(64, 4, 2)
-    solver = fft_tfa_model.FFTTFASolver(clusters, 1)
+    solver = cfft_model.CFFTSolver(clusters, 1)
     history = get_unloaded_plastic_state(clusters.cluster_count)
     for macro_strain in load_path:
         result = solver.solve_step(macro_strain, history)
@@ -89,8 +89,8 @@ def get_polynomial_fit(mesh, clusters, values, degree):
     cluster: Σ_i τ_i(B) ψ_i, with the moments τ_i(B) = Σ_b m_i(b) τ(b) (section 7.1)."""
     block = mesh.partition_size
     z, y, x = np.unravel_index(np.arange(mesh.element_count), mesh.element_shape)
-    basis = fft_tfa_model.get_polynomial_basis(block, degree)
-    moments = fft_tfa_model.get_cluster_moments(clusters, basis)
+    basis = cfft_model.get_polynomial_basis(block, degree)
+    moments = cfft_model.get_cluster_moments(clusters, basis)
     partition_moments = np.zeros((clusters.partition_count, basis.shape[-1]))
     np.add.at(partition_moments, clusters.cluster_partition, moments * values[:, None])
     return np.sum(basis[z % block[0], y % block[1], x % block[2]] * partition_moments[mesh.element_partition], axis=1)
@@ -124,7 +124,7 @@ def draw_polarization_maps(maps, mesh, file_name, figure_width, outlined_partiti
 ## ------- Figure 2: what one partition sees ------- ##
 
 def draw_split():
-    """FFT-TFA's polarization, and the same as seen from one partition A the fiber's edge crosses: A's own clusters
+    """cFFT's polarization, and the same as seen from one partition A the fiber's edge crosses: A's own clusters
     exactly, every other partition through its mean (degree 0)."""
     mesh, clusters, polarization = get_shear_polarization()
     element_values = polarization[clusters.element_cluster]
@@ -190,9 +190,9 @@ def draw_far_field():
     degrees = (0, 1, 2, 3, 4)
     errors = {}
     for degree in degrees:
-        far = get_far_pairs(fft_tfa_model.get_interaction(clusters, degree))
+        far = get_far_pairs(cfft_model.get_interaction(clusters, degree))
         errors[degree] = np.array([get_rms(far - exact, distance == r) for r in distances]) / own_scale
-    green = np.array(matplotlib.colors.to_rgb(plots.method_styles["FFT-TFA"]['color']))
+    green = np.array(matplotlib.colors.to_rgb(plots.method_styles["cFFT"]['color']))
     with plt.rc_context(style):
         figure, axis = plt.subplots(figsize=(6.4, 3.8), layout='constrained')
         axis.axvspan(-0.3, 0.3, color='#56B4E9', alpha=0.25, linewidth=0)
@@ -216,7 +216,7 @@ def draw_far_field():
 ## ------- Figure 4: a partition's polarization summarized by polynomials ------- ##
 
 def draw_summary():
-    """FFT-TFA's cluster polarizations, and each partition's best-fitting polynomial of degree 0, 1 and 3:
+    """cFFT's cluster polarizations, and each partition's best-fitting polynomial of degree 0, 1 and 3:
     τ ≈ Σ_i τ_i(B) ψ_i."""
     mesh, clusters, polarization = get_shear_polarization()
     maps = {"Polarization: uniform\non each cluster": polarization[clusters.element_cluster]}

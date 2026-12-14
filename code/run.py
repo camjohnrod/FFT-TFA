@@ -24,7 +24,7 @@ import report
 from cell import (Clusters, cluster_by_k_means, cluster_by_phase, get_cache_path, get_cached,
                   get_clusters, get_geometry, get_geometry_parameters, get_inclusion_L, get_matrix_L,
                   get_memory_MB, get_mesh, get_random_radius, is_shape_constant_along_z, random_shape_dimensions)
-from fft_tfa_model import FFTTFASolver, get_polynomial_basis, resolve_degree
+from cfft_model import CFFTSolver, get_polynomial_basis, resolve_degree
 from ls_model import SpectralLSSolver, get_elastic_strain_concentration, get_element_clusters
 from material import get_unloaded_plastic_state
 from newton import SolverDidNotConverge, get_stress_free_components
@@ -71,7 +71,7 @@ def preview():
     print(f"Unloaded directions {config.unloaded_directions}: "
           + (f"zero macroscopic stress {', '.join(stress_free)}" if stress_free else "every strain component imposed"))
     print(f"Element kernel of the LS methods: {config.element_kernel}")
-    entries, arrays = [], {}
+    entries, arrays = [], report.get_section_arrays()
     for entry in get_entries():
         clusters, cluster_partition = get_preview_clusters(entry)
         is_k_means = len(cluster_partition) > clusters.cluster_count
@@ -86,7 +86,7 @@ def preview():
               f"{'cached' if is_cached else 'NOT cached, a run would solve it first'}")
     config.output_folder.mkdir(parents=True, exist_ok=True)
     path = config.output_folder / "preview_cross_section.png"
-    report.draw_cross_section(entries, arrays, path)
+    report.draw_cross_section(entries, arrays, config.geometry, path)
     print(f"Cross-section drawn in {path}")
 
 def get_preview_clusters(entry):
@@ -103,7 +103,7 @@ def get_preview_clusters(entry):
     return clusters, np.repeat(clusters.cluster_partition, counts)
 
 def describe_storage(entry, mesh, cluster_partition):
-    """What an entry stores online: FFT-TFA's moment kernels and corrections, SCA's D (and parts), TFA's P, Spectral
+    """What an entry stores online: cFFT's moment kernels and corrections, SCA's D (and parts), TFA's P, Spectral
     LS's kernel and LS-10's operator."""
     partition_shape = mesh.partition_shape
     frequencies = partition_shape[0] * partition_shape[1] * (partition_shape[2] // 2 + 1)     # rfftn's half
@@ -176,7 +176,7 @@ def get_scheme_names(method, shared_per_scheme):
 def get_entries():
     """Every entry config.py lists, scheme by scheme, labelled by its scheme and what tells it apart."""
     entries = []
-    for method, listed in (("FFT-TFA", config.fft_tfa), ("SCA", config.sca), ("Spectral LS", config.spectral_ls),
+    for method, listed in (("cFFT", config.cfft), ("SCA", config.sca), ("Spectral LS", config.spectral_ls),
                            ("TFA", config.tfa)):
         schemes = config.get_schemes(listed)
         shared_per_scheme = [get_shared_settings(scheme) for scheme in schemes]
@@ -209,7 +209,7 @@ def get_partition_clusters(settings):
     return get_clusters(mesh, get_element_cluster(mesh, settings))
 
 def get_entry_clusters(entry):
-    """One per element for Spectral LS, inside partitions for FFT-TFA and TFA, over the cell (one partition) for
+    """One per element for Spectral LS, inside partitions for cFFT and TFA, over the cell (one partition) for
     SCA."""
     if entry.method == "Spectral LS":
         return get_element_clusters(entry.settings["elements"])
@@ -220,8 +220,8 @@ def get_entry_clusters(entry):
 def get_solver(entry):
     """An entry's solver, from its clusters and settings."""
     clusters = get_entry_clusters(entry)
-    if entry.method == "FFT-TFA":
-        return FFTTFASolver(clusters, entry.settings["degree"])
+    if entry.method == "cFFT":
+        return CFFTSolver(clusters, entry.settings["degree"])
     if entry.method == "SCA":
         return SCASolver(clusters, entry.settings["C0"])
     if entry.method == "Spectral LS":

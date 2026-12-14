@@ -1,10 +1,11 @@
 """Saving a run (save_run) and drawing it from what was saved (draw_run), so replot needs no solve. A run's folder:
 
-  config.py, run.json, results.npz   the settings, each entry's costs, its macroscopic curves and mid-layer maps
+  config.py, run.json, results.npz   the settings, each entry's costs, its macroscopic curves and mid-layer maps,
+                                     and the inclusion's exact cut there
   summary.txt                        costs, and the relative error |Σ − Σ_ref| / |Σ_ref| at the turning points
   stress_strain.png                  macroscopic stress against applied strain
   error_against_time.png             relative error against online time, one panel per turning point
-  cross_section.png                  each entry's elements, clusters and partitions
+  cross_section.png                  the exact section, then each entry's elements, clusters and partitions
   von_mises_stress.png, plastic_strain.png   maps at config.map_turning_point
 
 code/output/latest points at the last run. plots.py draws every figure from plain arrays.
@@ -18,6 +19,7 @@ from typing import Callable, NamedTuple
 
 import numpy as np
 
+import cell
 import config
 import plots
 from material import get_von_mises_stress
@@ -36,6 +38,11 @@ def get_cluster_maps(label, clusters):
     return {f"{label}/element_cluster": layer, f"{label}/element_partition": clusters.cluster_partition[layer],
             f"{label}/element_phase": clusters.materials.phase[layer]}
 
+def get_section_arrays():
+    """The inclusion's exact cut at mid-thickness (cell.get_section_shapes), as a run saves it."""
+    circles, bands = cell.get_section_shapes()
+    return {"section/circles": circles, "section/bands": bands}
+
 def save_run(load_path, results, entries, reference):
     """A new folder with config.py, run.json and results.npz (the reference's under "Reference"); latest points
     at it."""
@@ -50,7 +57,8 @@ def save_run(load_path, results, entries, reference):
             "reference": reference, "entries": entries}
     (folder / "run.json").write_text(json.dumps(info, indent=1))
 
-    arrays = {"applied_macro_strain": load_path.applied_macro_strain, "turning_steps": load_path.turning_steps}
+    arrays = {"applied_macro_strain": load_path.applied_macro_strain, "turning_steps": load_path.turning_steps,
+              **get_section_arrays()}
     for label, result in results.items():
         if result is None:
             continue
@@ -186,9 +194,13 @@ def get_cell_map(entry, arrays):
                          {"cluster": cluster_ids, "partition": arrays[f"{label}/element_partition"]},
                          element_phase, fill)
 
-def draw_cross_section(entries, arrays, plot_path):
-    """Every entry's elements, clusters and partitions, side by side."""
-    plots.plot_cross_section([get_cell_map(entry, arrays) for entry in entries], plot_path)
+def draw_cross_section(entries, arrays, geometry, plot_path):
+    """The exact section, then every entry's elements, clusters and partitions, side by side; runs saved without the
+    section draw none."""
+    section = None
+    if "section/circles" in arrays:
+        section = plots.Section("Geometry", geometry, arrays["section/circles"], arrays["section/bands"])
+    plots.plot_cross_section([get_cell_map(entry, arrays) for entry in entries], plot_path, section)
 
 def get_color_limits(field_maps, value_min, value_max):
     """Colour limits: those given, else the reference's (or the finest Spectral LS's) range, else every map's."""
@@ -273,7 +285,7 @@ def draw_run(folder):
     drawn = [entry for entry in info["entries"] if entry["completed_step_count"] > 0]
     if drawn:
         tables.append(draw_load_path_figures(folder, info, arrays, drawn))
-        draw_cross_section(drawn, arrays, folder / "cross_section.png")
+        draw_cross_section(drawn, arrays, info["geometry"], folder / "cross_section.png")
         draw_field_figures(folder, info, arrays)
     summary = "\n\n".join(table for table in tables if table)
     print(f"\n{summary}\n")

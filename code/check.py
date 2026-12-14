@@ -3,9 +3,9 @@
   python code/check.py        the checks (under a minute)
   python code/check.py save   the same, then save the results, which later runs must match bit for bit
 
-Every method completes every step; FFT-TFA at full degree and SCA's D equal the element-level LS operator, and a
-uniform polarization causes no strain; every method matches the laminates' exact solutions (FFT-TFA at full degree too,
-also on split clusters); SCA's fit matches SC-3; SCA with C0 = L_m equals FFT-TFA on one partition; stress-free
+Every method completes every step; cFFT at full degree and SCA's D equal the element-level LS operator, and a
+uniform polarization causes no strain; every method matches the laminates' exact solutions (cFFT at full degree too,
+also on split clusters); SCA's fit matches SC-3; SCA with C0 = L_m equals cFFT on one partition; stress-free
 directions carry no stress; every method stops equally accurately; the reference equals Spectral LS bit for bit. Every
 problem runs on Willot's kernel, the laminate and the fiber on Moulinec–Suquet's too. Saved results hold only at the
 thread count they were saved with; config.py, the cache and code/output are not touched.
@@ -23,7 +23,7 @@ from config import strain
 import numpy as np
 
 import cell
-import fft_tfa_model
+import cfft_model
 import ls_model
 import newton
 import run
@@ -38,9 +38,9 @@ check_materials = dict(matrix=dict(E=100e6, poisson=0.19, yield_stress=1.0e6, ha
                        inclusion=dict(E=10e9, poisson=0.3, yield_stress=np.inf, hardening=0))
 
 def get_check_entries(partitions, spectral_elements, matrix_clusters=1, degree=1, own_elements=None):
-    """One entry of each method; with own_elements, FFT-TFA, SCA and TFA on that mesh instead of clustered_mesh."""
+    """One entry of each method; with own_elements, cFFT, SCA and TFA on that mesh instead of clustered_mesh."""
     own_mesh = {} if own_elements is None else {"elements": own_elements}
-    return {"fft_tfa": [dict(partitions=partitions, matrix_clusters=matrix_clusters, inclusion_clusters=1,
+    return {"cfft": [dict(partitions=partitions, matrix_clusters=matrix_clusters, inclusion_clusters=1,
                              degree=degree, **own_mesh)],
             "sca": [dict(matrix_clusters=matrix_clusters, inclusion_clusters=1, C0="self-consistent", **own_mesh)],
             "spectral_ls": [dict(elements=spectral_elements, C0="midpoint")],
@@ -79,8 +79,8 @@ pinned_inputs = {
     "divergence_limit": 1e3, "tfa_divergence_limit": 1.0, "tfa_columns_per_solve": 100,
     "sca_reference_tolerance": 1e-3, "sca_max_reference_updates": 10, "sca_pure_shear_tolerance": 1e-12,
     "sca_kernel_parts_tolerance": 1e-10, "sca_assembly_rows": 600,
-    # Small, so FFT-TFA's pair counts come in several batches.
-    "fft_tfa_pair_count_elements": 2000,
+    # Small, so cFFT's pair counts come in several batches.
+    "cfft_pair_count_elements": 2000,
     "tfa_factorization_ordering": "MMD_AT_PLUS_A",
     "line_search_sufficient_decrease": 1e-4, "line_search_step_reduction": 0.5, "line_search_max_reductions": 10,
     "k_means_iterations": 50, "k_means_seed": 0, "k_means_start": "++",
@@ -101,7 +101,7 @@ check_problems = {
     "coarse laminate, own mesh": {"geometry": "laminate",
                                   **get_cyclic_load(strain(e11=0.015, e22=0.020, g12=0.03, g13=0.01)),
                                   **get_check_entries(partitions=3, spectral_elements=9, own_elements=9)},
-    # Interfaces cutting partitions: FFT-TFA's degree-1 far field cannot follow the step, so it is not exact here.
+    # Interfaces cutting partitions: cFFT's degree-1 far field cannot follow the step, so it is not exact here.
     "cut laminate": {"geometry": "cut laminate", **get_cyclic_load(strain(g12=0.03))},
     # A fiber with mixed partitions; the reference at the working resolution must equal Spectral LS.
     "fiber": {"reference": dict(elements=27, C0="midpoint")},
@@ -113,7 +113,7 @@ check_problems = {
     "sphere": {"geometry": "sphere", "clustered_mesh": 12,
                **get_monotonic_load(strain(e11=0.015, e33=0.020, g13=0.03)),
                **get_check_entries(partitions=4, spectral_elements=12)},
-    # k-means in 3D, and FFT-TFA's degree 2 along a load path.
+    # k-means in 3D, and cFFT's degree 2 along a load path.
     "k-means sphere": {"geometry": "sphere", "clustered_mesh": 12,
                        **get_monotonic_load(strain(e11=0.015, e33=0.020, g13=0.03)),
                        **get_check_entries(partitions=4, spectral_elements=12, matrix_clusters=2, degree=2)},
@@ -146,7 +146,7 @@ for name in ("laminate", "fiber"):
 same_problems = [("coarse laminate", "coarse laminate, own mesh")]
 
 # Methods not exact on a problem: reported, not judged.
-inexact_methods = {"cut laminate": ("FFT-TFA",)}
+inexact_methods = {"cut laminate": ("cFFT",)}
 
 # Where stopping accuracy is checked.
 stopping_check_problems = ("fiber", "sphere", "fiber, stress-free", "sphere, stress-free")
@@ -232,7 +232,7 @@ def get_laminate_error(result):
 
 def get_interaction_error(clusters, get_strain_change):
     """An interaction (C0 = L_m) against Γ0 applied on the elements to random cluster polarizations and averaged per
-    cluster: FFT-TFA at full degree and SCA's D must agree to round-off."""
+    cluster: cFFT at full degree and SCA's D must agree to round-off."""
     shape, matrix_L = clusters.mesh.element_shape, cell.get_matrix_L()
     polarization = 1e6 * np.random.default_rng(0).standard_normal((clusters.cluster_count, 6))
     kernel = ls_model.get_P0_transformed(shape, matrix_L)
@@ -252,17 +252,17 @@ def solve_load_path(solver):
 
 def get_patch_test_error(clusters, degree):
     """The strain a uniform polarization causes (it must be none), relative to L_m⁻¹ τ."""
-    interaction = fft_tfa_model.get_interaction(clusters, degree)
+    interaction = cfft_model.get_interaction(clusters, degree)
     unit_strain = np.array(strain(e11=1.0, e22=0.5, g12=0.3))
     polarization = np.tile(cell.get_matrix_L() @ unit_strain, (clusters.cluster_count, 1))
-    return np.abs(fft_tfa_model.get_strain_change(interaction, polarization)).max() / np.abs(unit_strain).max()
+    return np.abs(cfft_model.get_strain_change(interaction, polarization)).max() / np.abs(unit_strain).max()
 
 # Partition shapes whose basis is checked: wide, since round-off hurts high degrees from about 8 across.
 basis_check_shapes = [(1, 3, 3), (1, 8, 8), (1, 16, 16), (4, 4, 4), (8, 8, 8)]
 
 def get_basis_error(block_shape, degree):
     """The basis's error from orthonormal with the constant first, or infinity if its count is wrong."""
-    basis = fft_tfa_model.get_polynomial_basis(np.array(block_shape), degree)
+    basis = cfft_model.get_polynomial_basis(np.array(block_shape), degree)
     basis = basis.reshape(-1, basis.shape[-1])
     axis_degrees = [range(min(degree, size - 1) + 1) for size in block_shape if size > 1]
     expected_count = sum(1 for e in itertools.product(*axis_degrees) if sum(e) <= degree)
@@ -284,8 +284,8 @@ def check_polynomial_basis():
     return all_passed
 
 def solve_at_full_degree(clusters):
-    """FFT-TFA at full degree: the exact clustered equation."""
-    return solve_load_path(fft_tfa_model.FFTTFASolver(clusters, "full"))
+    """cFFT at full degree: the exact clustered equation."""
+    return solve_load_path(cfft_model.CFFTSolver(clusters, "full"))
 
 def get_split_clusters(mesh):
     """Phase parts, each matrix part cut in two along y."""
@@ -296,12 +296,12 @@ def get_split_clusters(mesh):
     return cell.get_clusters(mesh, np.unique(keys, return_inverse=True)[1])
 
 def solve_on_split_clusters(mesh):
-    """FFT-TFA at full degree and TFA on split clusters."""
+    """cFFT at full degree and TFA on split clusters."""
     clusters = get_split_clusters(mesh)
-    return {"FFT-TFA at full degree": solve_at_full_degree(clusters),
+    return {"cFFT at full degree": solve_at_full_degree(clusters),
             "TFA": solve_load_path(tfa_model.TFASolver(clusters))}
 
-## ------- SCA: its Reference Stiffness, and FFT-TFA on One Partition ------- ##
+## ------- SCA: its Reference Stiffness, and cFFT on One Partition ------- ##
 
 def get_sca_clusters():
     """The SCA entry's clusters."""
@@ -355,11 +355,11 @@ def get_self_consistent_error():
     return max(errors)
 
 def get_one_partition_error():
-    """SCA with C0 = L_m against FFT-TFA on one partition: one equation, two codes."""
+    """SCA with C0 = L_m against cFFT on one partition: one equation, two codes."""
     clusters = get_sca_clusters()
     sca = solve_load_path(sca_model.SCASolver(clusters, "matrix"))
-    fft_tfa = solve_load_path(fft_tfa_model.FFTTFASolver(clusters, 0))
-    return get_stress_error(sca, fft_tfa.macro_stress, fft_tfa.cluster_stress)
+    cfft = solve_load_path(cfft_model.CFFTSolver(clusters, 0))
+    return get_stress_error(sca, cfft.macro_stress, cfft.cluster_stress)
 
 ## ------- Checks ------- ##
 
@@ -387,8 +387,8 @@ def report_error(description, error, tolerance):
                                       f"{tolerance:.0e})")
 
 def check_laminate(problem_name, results):
-    """Every method, and FFT-TFA at full degree, against the exact solution."""
-    clusters = run.get_partition_clusters(config.fft_tfa[0])
+    """Every method, and cFFT at full degree, against the exact solution."""
+    clusters = run.get_partition_clusters(config.cfft[0])
     tolerance = config.laminate_tolerance
     all_passed = True
     for method, result in results.items():
@@ -399,7 +399,7 @@ def check_laminate(problem_name, results):
             continue
         all_passed &= report_error(f"{problem_name}: {method} matches the exact solution", error, tolerance)
     error = get_laminate_error(solve_at_full_degree(clusters))
-    all_passed &= report_error(f"{problem_name}: FFT-TFA at full degree matches the exact solution", error, tolerance)
+    all_passed &= report_error(f"{problem_name}: cFFT at full degree matches the exact solution", error, tolerance)
     error = get_self_consistent_error()
     all_passed &= report_error(f"{problem_name}: SCA's self-consistent (λ, μ) fit the exact solution's increments", error,
                                tolerance)
@@ -469,11 +469,11 @@ def check_problem(problem_name, problem_inputs, saved_results, cache_folder):
         all_passed &= check_laminate(problem_name, results)
     if config.reference is not None:
         all_passed &= check_reference(problem_name, results["Spectral LS"])
-    clusters = run.get_partition_clusters(config.fft_tfa[0])
-    interaction = fft_tfa_model.get_interaction(clusters, "full")
+    clusters = run.get_partition_clusters(config.cfft[0])
+    interaction = cfft_model.get_interaction(clusters, "full")
     interaction_error = get_interaction_error(
-        clusters, lambda polarization: fft_tfa_model.get_strain_change(interaction, polarization))
-    all_passed &= report_error(f"{problem_name}: FFT-TFA's interaction at full degree matches the element-level LS "
+        clusters, lambda polarization: cfft_model.get_strain_change(interaction, polarization))
+    all_passed &= report_error(f"{problem_name}: cFFT's interaction at full degree matches the element-level LS "
                                "operator", interaction_error, config.interaction_check_tolerance)
     sca_clusters = get_sca_clusters()
     D = sca_model.SCASolver(sca_clusters, "matrix").D
@@ -481,11 +481,11 @@ def check_problem(problem_name, problem_inputs, saved_results, cache_folder):
         sca_clusters, lambda polarization: sca_model.get_strain_change(D, polarization))
     all_passed &= report_error(f"{problem_name}: SCA's interaction with C0 = L_m matches the element-level LS operator",
                                interaction_error, config.interaction_check_tolerance)
-    all_passed &= report_error(f"{problem_name}: SCA with C0 = L_m matches FFT-TFA on one partition along the load "
+    all_passed &= report_error(f"{problem_name}: SCA with C0 = L_m matches cFFT on one partition along the load "
                                "path", get_one_partition_error(), config.stopping_accuracy_tolerance)
-    degree = config.fft_tfa[0]["degree"]
+    degree = config.cfft[0]["degree"]
     patch_error = get_patch_test_error(clusters, degree)
-    all_passed &= report_error(f"{problem_name}: FFT-TFA at degree {degree} gives a uniform polarization no strain",
+    all_passed &= report_error(f"{problem_name}: cFFT at degree {degree} gives a uniform polarization no strain",
                                patch_error, config.interaction_check_tolerance)
     arrays = get_result_arrays(problem_name, results)
     if problem_name in stopping_check_problems:

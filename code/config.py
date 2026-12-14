@@ -30,27 +30,27 @@ steps_to_first_turning_point = 15      # later lines keep the same step length
 
 # A list of entries per method (empty: off), coarse to fine: one line on the error-against-time plot, the other
 # figures drawing its last. A list of lists makes several lines (schemes), for example one per degree:
-#   fft_tfa = [[dict(partitions=p, matrix_clusters=4, inclusion_clusters=1, degree=d) for p in (4, 8, 16)] for d in (2, 3)]
+#   cfft = [[dict(partitions=p, matrix_clusters=4, inclusion_clusters=1, degree=d) for p in (4, 8, 16)] for d in (2, 3)]
 
-# The fine mesh FFT-TFA, SCA and TFA group into clusters, unless an entry sets its own elements.
+# The fine mesh cFFT, SCA and TFA group into clusters, unless an entry sets its own elements.
 clustered_mesh              = 1024        # elements per side
 
 # The element kernel of every LS method (TFA is FE): "Willot" (2015, rotated staggered grid: smaller errors, less
 # ringing) or "Moulinec-Suquet" (the original).
 element_kernel              = "Willot"
 
-# FFT-TFA (the lecture):
+# cFFT (the lecture):
 #   partitions          per side, dividing the mesh; best at most half an inclusion across
 #   matrix_clusters     per partition's matrix part, by k-means (1 and 1: the phase parts, no k-means)
 #   inclusion_clusters  per partition's inclusion part
 #   degree              of each partition's polynomial summary: 1 or 2 usually; "full" is exact; memory grows fast
 #   elements            optional: its own mesh instead of clustered_mesh
-fft_tfa = [dict(elements=clustered_mesh, partitions=p, matrix_clusters=1, inclusion_clusters=1, degree=1) for p in (16, 32, 64,  128, 256)]
+cfft = [dict(elements=clustered_mesh, partitions=p, matrix_clusters=1, inclusion_clusters=1, degree=1) for p in (16, 32, 64,  128, 256)]
 
 # SCA (Liu, Bessa & Liu 2016; appendix E), k-means over the whole cell, (6 × clusters)² doubles:
 #   matrix_clusters, inclusion_clusters
-#   C0                  "matrix" (FFT-TFA on one partition) or "self-consistent" (refitted every step)
-#   elements            optional, as for FFT-TFA
+#   C0                  "matrix" (cFFT on one partition) or "self-consistent" (refitted every step)
+#   elements            optional, as for cFFT
 # For example: sca = [dict(matrix_clusters=c, inclusion_clusters=c, C0="matrix") for c in (8, 32, 128)]
 sca         = []
 
@@ -59,7 +59,7 @@ sca         = []
 #   C0                  "midpoint" or "matrix": changes its speed, not its answer
 spectral_ls = [dict(elements=e, C0="midpoint") for e in (64, 128, 256)]
 
-# TFA (appendix C), FE influence functions, cached, (6 × clusters)² doubles; settings as FFT-TFA's (no degree).
+# TFA (appendix C), FE influence functions, cached, (6 × clusters)² doubles; settings as cFFT's (no degree).
 # For example: tfa = [dict(partitions=8, matrix_clusters=2, inclusion_clusters=1)]
 tfa         = []
 
@@ -153,8 +153,8 @@ sca_pure_shear_tolerance    = 1e-12
 sca_kernel_parts_tolerance  = 1e-10
 sca_assembly_rows           = 600
 
-# FFT-TFA's pair counts (FT-2), this many window elements at a time (2²⁰: about 50 MB).
-fft_tfa_pair_count_elements = 2**20
+# cFFT's pair counts (FT-2), this many window elements at a time (2²⁰: about 50 MB).
+cfft_pair_count_elements = 2**20
 
 # k-means (scipy), on features from six elastic Spectral LS solves with this C0.
 k_means_iterations          = 50
@@ -267,25 +267,25 @@ def check_inputs():
     if steps_to_first_turning_point < 1:
         raise ValueError("steps_to_first_turning_point must be at least 1.")
 
-    if not (fft_tfa or sca or spectral_ls or tfa):
-        raise ValueError("Nothing to run: fft_tfa, sca, spectral_ls and tfa are all empty.")
+    if not (cfft or sca or spectral_ls or tfa):
+        raise ValueError("Nothing to run: cfft, sca, spectral_ls and tfa are all empty.")
     if element_kernel not in ("Willot", "Moulinec-Suquet"):
         raise ValueError(f"element_kernel must be \"Willot\" or \"Moulinec-Suquet\". Got {element_kernel!r}.")
-    check_entries("fft_tfa", fft_tfa, ("partitions", "matrix_clusters", "inclusion_clusters", "degree"), ("elements",))
+    check_entries("cfft", cfft, ("partitions", "matrix_clusters", "inclusion_clusters", "degree"), ("elements",))
     check_entries("sca", sca, ("matrix_clusters", "inclusion_clusters", "C0"), ("elements",))
     check_entries("spectral_ls", spectral_ls, ("elements", "C0"))
     check_entries("tfa", tfa, ("partitions", "matrix_clusters", "inclusion_clusters"), ("elements",))
-    for entry in get_all_entries(fft_tfa) + get_all_entries(tfa):
+    for entry in get_all_entries(cfft) + get_all_entries(tfa):
         if get_clustered_elements(entry) % entry["partitions"] != 0:
             raise ValueError(f"partitions={entry['partitions']} must divide the mesh's "
                              f"{get_clustered_elements(entry)} elements per side. Got {entry}.")
-    for entry in get_all_entries(fft_tfa) + get_all_entries(sca) + get_all_entries(tfa):
+    for entry in get_all_entries(cfft) + get_all_entries(sca) + get_all_entries(tfa):
         if min(entry["matrix_clusters"], entry["inclusion_clusters"]) < 1:
             raise ValueError(f"The cluster counts must be at least 1. Got {entry}.")
     for entry in get_all_entries(sca):
         if entry["C0"] not in ("matrix", "self-consistent"):
             raise ValueError(f"SCA's C0 must be \"matrix\" or \"self-consistent\". Got {entry}.")
-    for entry in get_all_entries(fft_tfa):
+    for entry in get_all_entries(cfft):
         if entry["degree"] != "full" and not (isinstance(entry["degree"], int) and entry["degree"] >= 0):
             raise ValueError(f"degree must be \"full\" or an integer from 0. Got {entry}.")
     if reference is not None:
