@@ -146,8 +146,64 @@ reach 2 1.8 / 2.1 %, degree 1 also faster online and storing 4–10× less. Degr
 (0.17 % at 64²) only by the stiff neighbour error offsetting A2; reach 1 removes it (2.1 %). Not yet run: the exact
 clustered answers (to split off the far field's error) and the plastic problem. Open.
 
+**Findings (2026-12-14): 3D, 16 random spheres, elastic.** 16 spheres at 25 % (`"16 spheres"`), hot glass/PA
+elastic (contrast 90), transverse to 1 % then γ12 1 %, uniaxial stress, untrained cFFT (one cluster per phase part),
+the reference Spectral LS on the clustered image itself. Partitions divide the image, are at most half a sphere across
+and at least 3 elements across (so degree 2 is complete along each axis). On 64³ (20 elements per diameter) every cFFT
+error is soft, and degree 2 is softer than degree 1 at every partition size (σ̄11 at 1 %: −2.59 against −2.03 % at
+8³, −1.69 against −1.41 % at 32³): degree 1's far field errs stiff and hides part of the soft error of one
+polarization per inclusion part (A2). 4³ partitions (0.8 of a diameter) looked better than 8³ by the same offset.
+Spectral LS on 16³ to 48³: +9.5 to +0.97 %, crossing cFFT near 40 s. On 96³ (30 elements per diameter, degree 1):
+cFFT 1.28, 1.24, 1.05, 0.94, 0.94 % on 8³ to 32³ partitions in 1.2 to 71 s online (4–8 s offline, at most 328 MB
+online); Spectral LS 10.6, 6.4, 3.7, 2.0, 1.02 % on 16³ to 64³ in 3.4 to 196 s (741 MB at 64³); the reference took
+878 s. cFFT leads along the whole curve: 1.28 % in 1.2 s against 2.0 % in 87 s, 0.94 % in 28 s against 1.02 % in
+196 s. Against the finer image Spectral LS errs more at each resolution, while cFFT erred less on the same partitions
+than on 64³ (8³: 1.28 against 2.03 %), cause not known (degree 2 on 96³ would show whether the far field's offset
+grew). From 24³ to 32³ cFFT no longer improves: the floor of one polarization per inclusion part, as in 2D
+(2026-11-17). Scale: 32³ partitions hold 37,759 clusters in 328 MB online, where SCA's D on as many clusters would be
+(6 × 37,759)² doubles, about 410 GB.
+
+**Proposed (2026-12-14): resolution where the polarization lives.** With C0 = L_m only the inclusions and the yielded
+matrix carry polarization, so elastic matrix clusters are exact whatever their size. Both limits found so far, one
+polarization per inclusion part in elasticity and one plastic state per cluster in plasticity, are a state held uniform
+where the polarization lives. Proposed: resolve states only there. A partition whose matrix yields takes one state per
+element (every such partition has the same correction block, the element kernel being translation invariant, so one
+block serves them all); inclusion parts take a richer polarization (linear, say). With nothing refined this is today's
+untrained cFFT; with everything refined at full degree, the element-level solution. The plastic half fails its cost
+test (findings below: most partitions hold yielded elements); the inclusion half is untested: a linear inclusion
+polarization on the elastic spheres, where the matrix carries no error, so the comparison is free of the cancellation
+that confounded the polynomial fiber polarization of 2026-11-03 (its matrix clusters carried a stiff error of their
+own). A use case to weigh: cells that change from point to point (injection-molded short-fiber parts, whose fiber
+orientation and fraction vary through the part), where no training pays back. Open.
+
+**Findings (2026-12-14, later): 3D spheres in plasticity.** The same cell and path on 96³ with glass/PA, hot (contrast
+90, the matrix yielding), against Spectral LS on the image (1845 s). Untrained cFFT on 8³ to 32³ partitions: 8.84,
+6.09, 4.80, 3.32, 2.44 % at 1 % strain and 12.7 to 3.4 % after the shear, in 1.3 to 91 s; Spectral LS on 16³ to 64³:
+10.3 to 0.91 % and 9.8 to 0.72 %, in 4.8 to 424 s. cFFT leads at 1 % down to about 2.4 % (about 2× at moderate
+accuracy: 4.8 % in 10 s against 6.0 % in 17.5 s), and ties or trails after the shear. Its elastic error is soft
+(−1 %), its plastic one stiff (+2.4 to +8.8 % at 1 %): one plastic state per partition's matrix part yields too
+little. That error falls about in proportion to the partition size (observed order 0.8; Spectral LS's 1.2–1.3 against
+its own image). With four k-means matrix clusters per partition, errors fall by a quarter to a third (1.65 % at 32³)
+at about twice the online time and about 200 s offline per entry (the six elastic feature solves, computed again in
+each entry's process); at equal time the line barely moves. At equal plastic states cFFT untrained, cFFT with k-means
+and Spectral LS agree (16,539 k-means states 3.54 % against 16,965 untrained 3.32 %; 116,840 states 1.65 % against
+Spectral LS's 110,592 1.76 %): after yield a state inside a partition is worth a voxel, as in 2D (2026-11-15), and costs
+about as much online. The reference's plastic field: at 1 %, 33 % of the matrix yields and 19 % of it holds 90 % of
+the plastic strain; after the shear 65 % and 37 %. Partitions holding a yielded element: 95, 82, 71, 58, 50 % at 8³ to
+32³ (100 to 81 % after the shear); those holding the elements with 90 % of the plastic strain cover 87, 54, 34 % of the
+matrix at 8³, 16³, 32³. Extrapolating two solutions in the partition size (order 1) brings cFFT 8³ with 16³ to 0.8 %
+and 1.0 % in 11.5 s, but Spectral LS extrapolates as well (16³ with 32³: 0.2–0.5 % with the right order, 2.8 % with a
+wrong one): a device for every method, not cFFT's. Open: whether clusters placed by the plastic field itself beat a
+voxel per state. The test: cluster each partition's matrix part by the reference's plastic strain (the best placement)
+and solve once; if even that lies on Spectral LS's line, adaptive clusters cannot help and plasticity is a stated
+limit.
+
 **Tried and set aside** (not to redo without a new reason):
 - For cFFT, one fiber part per fiber in each partition: stiffer and less accurate.
+- One state per element in the partitions whose matrix yields, 2026-12-14: on the 3D spheres half to all partitions
+  hold a yielded element, so it would cost as much as a full solve. Also considered: one plastic state shared by
+  clusters across the cell (SCA-like groups) with the interaction kept local; it makes the plastic field coarser inside
+  each partition, where the error is, and saves only the cheap material update.
 - A per-partition block-Jacobi preconditioner: fewer GMRES iterations, slower overall.
 - A degree-free cFFT, its residual by the exact clustered interaction on the element grid and its correction by
   today's operator, 2026-11-17 (findings above): correct and fast against Spectral LS, but it removes only the far
