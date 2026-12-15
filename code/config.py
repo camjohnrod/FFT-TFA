@@ -18,8 +18,8 @@ def strain(e11=0, e22=0, e33=0, g12=0, g23=0, g13=0):
 ## ======= 1. The Problem ======= ##
 
 # One name from each list in section 4.
-geometry                    = "100 fibers, 35 %"
-materials                   = "glass/PA, hot, elastic"
+geometry                    = "16 spheres"
+materials                   = "glass/PA, hot"
 load_path                   = "transverse to 1 %, then shear"
 # Directions the load path never strains: "fixed" (zero strain) or "free" (zero stress: uniaxial stress; appendix F).
 unloaded_directions         = "free"
@@ -33,7 +33,7 @@ steps_to_first_turning_point = 15      # later lines keep the same step length
 #   cfft = [[dict(partitions=p, matrix_clusters=4, inclusion_clusters=1, degree=d) for p in (4, 8, 16)] for d in (2, 3)]
 
 # The fine mesh cFFT, SCA and TFA group into clusters, unless an entry sets its own elements.
-clustered_mesh              = 1024        # elements per side
+clustered_mesh              = 96          # elements per side
 
 # The element kernel of every LS method (TFA is FE): "Willot" (2015, rotated staggered grid: smaller errors, less
 # ringing) or "Moulinec-Suquet" (the original).
@@ -45,7 +45,7 @@ element_kernel              = "Willot"
 #   inclusion_clusters  per partition's inclusion part
 #   degree              of each partition's polynomial summary: 1 or 2 usually; "full" is exact; memory grows fast
 #   elements            optional: its own mesh instead of clustered_mesh
-cfft = [dict(elements=clustered_mesh, partitions=p, matrix_clusters=1, inclusion_clusters=1, degree=1) for p in (16, 32, 64,  128, 256)]
+cfft = [[dict(elements=clustered_mesh, partitions=p, matrix_clusters=1, inclusion_clusters=1, degree=1) for p in (8, 12, 16, 24, 32)]]
 
 # SCA (Liu, Bessa & Liu 2016; appendix E), k-means over the whole cell, (6 × clusters)² doubles:
 #   matrix_clusters, inclusion_clusters
@@ -57,7 +57,7 @@ sca         = []
 # Spectral LS (Moulinec–Suquet), one cluster per element:
 #   elements            per side, its own mesh
 #   C0                  "midpoint" or "matrix": changes its speed, not its answer
-spectral_ls = [dict(elements=e, C0="midpoint") for e in (64, 128, 256)]
+spectral_ls = [dict(elements=e, C0="midpoint") for e in (16, 24, 32, 48, 64)]
 
 # TFA (appendix C), FE influence functions, cached, (6 × clusters)² doubles; settings as cFFT's (no degree).
 # For example: tfa = [dict(partitions=8, matrix_clusters=2, inclusion_clusters=1)]
@@ -65,11 +65,11 @@ tfa         = []
 
 # What every method is compared with: Spectral LS on a multiple of clustered_mesh, cached (a first solve can take
 # 30 min). Equal to clustered_mesh, errors are the models' alone; finer, they also hold the mesh's. None: no reference.
-reference   = dict(elements=1024, C0="midpoint")
+reference   = dict(elements=96, C0="midpoint")
 
 ## ======= 3. Results, Figures and Computer ======= ##
 
-results_name = "fibers35-elastic"   # names the results folder
+results_name = "spheres16-96-plastic-kmeans"   # names the results folder
 
 # The turning point the maps show (1 is the first, or "last"). replot uses this section on a saved run.
 map_turning_point           = "last"
