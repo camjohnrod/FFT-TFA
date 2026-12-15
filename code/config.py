@@ -19,7 +19,7 @@ def strain(e11=0, e22=0, e33=0, g12=0, g23=0, g13=0):
 
 # One name from each list in section 4.
 geometry                    = "16 spheres"
-materials                   = "glass/PA, hot"
+materials                   = "glass/PA, hot, elastic"
 load_path                   = "transverse to 1 %, then shear"
 # Directions the load path never strains: "fixed" (zero strain) or "free" (zero stress: uniaxial stress; appendix F).
 unloaded_directions         = "free"
@@ -69,7 +69,7 @@ reference   = dict(elements=96, C0="midpoint")
 
 ## ======= 3. Results, Figures and Computer ======= ##
 
-results_name = "spheres16-96-plastic-kmeans"   # names the results folder
+results_name = "spheres16-96-elastic"   # names the results folder
 
 # The turning point the maps show (1 is the first, or "last"). replot uses this section on a saved run.
 map_turning_point           = "last"
